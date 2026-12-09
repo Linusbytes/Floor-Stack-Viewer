@@ -1,0 +1,24 @@
+{
+  "stamp": {
+    "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV07_01.pdf",
+    "page": 1,
+    "dpi": 200,
+    "tileSize": 512,
+    "overlap": 1,
+    "size": 2280865,
+    "mtime": 1796351818658.2458
+  },
+  "sheet": {
+    "id": "ACMV07_01",
+    "level": "L7",
+    "set": "AC",
+    "source": "EWC_P26079_BLK5_ACMV07_01.pdf",
+    "width": 6622,
+    "height": 4678,
+    "tileSize": 512,
+    "overlap": 1,
+    "format": "webp",
+    "maxLevel": 13,
+    "tiles": "tiles/ACMV07_01/tiles_files"
+  }
+}

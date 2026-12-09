@@ -1,0 +1,43 @@
+// 18 px icons for the markup ribbon, drawn like the PDF-XChange Comment tools:
+// yellow note and highlight, red shapes, blue measurements, black text tools.
+const svg = (body: string) => `<svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">${body}</svg>`;
+const R = '#e03131', B = '#4dabf7', Y = '#ffd43b', K = 'currentColor';
+
+export const ICONS: Record<string, string> = {
+  select: svg(`<path d="M4 2l10 7-4.5 1 2.5 5-2 1-2.5-5L4 14z" fill="${K}"/>`),
+  note: svg(`<path d="M2.5 3h13v8.5H8L4.5 15v-3.5h-2z" fill="${Y}" stroke="#7a5c00"/><path d="M5 6h8M5 8.5h6" stroke="#7a5c00"/>`),
+  textbox: svg(`<rect x="1.5" y="2.5" width="15" height="13" fill="none" stroke="${R}"/><path d="M5 6h8M9 6v7" stroke="${K}" stroke-width="1.6"/>`),
+  callout: svg(`<rect x="7" y="2" width="10" height="8" fill="none" stroke="${R}"/><path d="M7 7L2 15" stroke="${R}"/><path d="M2 15l1-3.2M2 15l3-1.4" stroke="${R}"/><path d="M9.5 4.5h5M12 4.5v4" stroke="${K}" stroke-width="1.3"/>`),
+  typewriter: svg(`<path d="M3 3h12v3M9 3v12M6.5 15h5" fill="none" stroke="${K}" stroke-width="1.8"/>`),
+  line: svg(`<path d="M2.5 15.5l13-13" stroke="${R}" stroke-width="1.8"/>`),
+  arrow: svg(`<path d="M2.5 15.5l12.5-12.5M15.2 2.8l-1.2 5M15.2 2.8l-5 1.2" stroke="${R}" stroke-width="1.8" fill="none"/>`),
+  rect: svg(`<rect x="2.5" y="4" width="13" height="10" fill="none" stroke="${R}" stroke-width="1.8"/>`),
+  ellipse: svg(`<ellipse cx="9" cy="9" rx="6.8" ry="5" fill="none" stroke="${R}" stroke-width="1.8"/>`),
+  polygon: svg(`<path d="M3 6l6-4 6 5-2 8H5z" fill="none" stroke="${R}" stroke-width="1.7"/>`),
+  polyline: svg(`<path d="M2 14l4-8 5 6 5-9" fill="none" stroke="${R}" stroke-width="1.7"/>`),
+  cloud: svg(`<path d="M5 13.5a2.2 2.2 0 01-1.5-3.6 2.4 2.4 0 012.2-3.6 3 3 0 015.6-.8 2.5 2.5 0 012.9 3 2 2 0 01-.7 3.9 2 2 0 01-3.1 1.1 2.3 2.3 0 01-3.6.4A2 2 0 015 13.5z" fill="none" stroke="${R}" stroke-width="1.5"/>`),
+  ink: svg(`<path d="M3 15c2-1 2-4 4-5s3 2 5 0 2-5 3-7" fill="none" stroke="${R}" stroke-width="1.7" stroke-linecap="round"/>`),
+  highlight: svg(`<rect x="2" y="4" width="14" height="10" fill="${Y}" opacity="0.8"/><path d="M5 11l3-6 3 6M6 9h4" stroke="${K}" fill="none" stroke-width="1.2"/>`),
+  stamp: svg(`<rect x="2" y="9" width="14" height="5" rx="1" fill="none" stroke="#c92a2a" stroke-width="1.6"/><path d="M7 9V6a2 2 0 114 0v3M4 16h10" stroke="#c92a2a" stroke-width="1.6" fill="none"/>`),
+  distance: svg(`<path d="M2 12h14M2 9v6M16 9v6" stroke="${B}" stroke-width="1.7"/><path d="M5 6h8" stroke="${B}" stroke-dasharray="1.5 1.5"/>`),
+  perimeter: svg(`<path d="M2 14l3-9 6 2 5-4" fill="none" stroke="${B}" stroke-width="1.7"/><circle cx="2" cy="14" r="1.4" fill="${B}"/><circle cx="16" cy="3" r="1.4" fill="${B}"/>`),
+  area: svg(`<path d="M3 5l7-2 5 5-3 7H4z" fill="${B}" fill-opacity="0.3" stroke="${B}" stroke-width="1.6"/>`),
+  calibrate: svg(`<path d="M2 13h14v3H2z" fill="none" stroke="${B}" stroke-width="1.4"/><path d="M5 13v-2M8 13v-3M11 13v-2M14 13v-3M3 5l4 4M3 9l4-4" stroke="${B}" stroke-width="1.4"/>`),
+  eraser: svg(`<path d="M3 12l7-8 5 5-6 6H6z" fill="#ffc9c9" stroke="${K}" stroke-width="1.4"/><path d="M6 9l5 5M8 16h8" stroke="${K}" stroke-width="1.4"/>`),
+  undo: svg(`<path d="M6 4L2.5 7.5 6 11" fill="none" stroke="${K}" stroke-width="1.7"/><path d="M3 7.5h7a4.5 4.5 0 010 9H7" fill="none" stroke="${K}" stroke-width="1.7"/>`),
+  redo: svg(`<path d="M12 4l3.5 3.5L12 11" fill="none" stroke="${K}" stroke-width="1.7"/><path d="M15 7.5H8a4.5 4.5 0 000 9h3" fill="none" stroke="${K}" stroke-width="1.7"/>`),
+  show: svg(`<path d="M1.5 9s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5z" fill="none" stroke="${K}" stroke-width="1.5"/><circle cx="9" cy="9" r="2.3" fill="${K}"/>`),
+  hide: svg(`<path d="M1.5 9s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5z" fill="none" stroke="${K}" stroke-width="1.5"/><path d="M3 15L15 3" stroke="${K}" stroke-width="1.6"/>`),
+  levelOnly: svg(`<rect x="2" y="7" width="14" height="5" fill="${K}"/><rect x="2" y="2.5" width="14" height="2" fill="none" stroke="${K}" stroke-opacity="0.35"/><rect x="2" y="14" width="14" height="2" fill="none" stroke="${K}" stroke-opacity="0.35"/>`),
+  depth: svg(`<rect x="2" y="7" width="14" height="5" fill="${K}"/><rect x="2" y="2.5" width="14" height="2" fill="${K}" fill-opacity="0.45"/><rect x="2" y="14" width="14" height="2" fill="${K}" fill-opacity="0.45"/>`),
+  comments: svg(`<path d="M2 3h14v9H9l-4 3.5V12H2z" fill="none" stroke="${K}" stroke-width="1.5"/><path d="M5 6h8M5 8.5h5" stroke="${K}"/>`),
+  issues: svg(`<path d="M3 2v14" stroke="${K}" stroke-width="1.6"/><path d="M3.5 2.5h10l-2.5 3.5 2.5 3.5h-10z" fill="#ff6b6b" stroke="${K}" stroke-width="1.2"/>`),
+  search: svg(`<circle cx="7.5" cy="7.5" r="5" fill="none" stroke="${K}" stroke-width="1.8"/><path d="M11 11l5 5" stroke="${K}" stroke-width="2"/>`),
+  camera: svg(`<path d="M2 6h3l1.5-2h5L13 6h3v9H2z" fill="none" stroke="${K}" stroke-width="1.6"/><circle cx="9" cy="10.3" r="2.8" fill="none" stroke="${K}" stroke-width="1.6"/>`),
+  import: svg(`<path d="M9 2v9M5.5 7.5L9 11l3.5-3.5" fill="none" stroke="${K}" stroke-width="1.7"/><path d="M2.5 12v3.5h13V12" fill="none" stroke="${K}" stroke-width="1.5"/>`),
+  export: svg(`<path d="M9 11V2M5.5 5.5L9 2l3.5 3.5" fill="none" stroke="${K}" stroke-width="1.7"/><path d="M2.5 12v3.5h13V12" fill="none" stroke="${K}" stroke-width="1.5"/>`),
+  stack: svg(`<path d="M1.5 6L9 2.5 16.5 6 9 9.5z" fill="none" stroke="${K}" stroke-width="1.4"/><path d="M1.5 9L9 12.5 16.5 9M1.5 12L9 15.5 16.5 12" fill="none" stroke="${K}" stroke-width="1.4"/>`),
+  snap: svg(`<rect x="5" y="5" width="8" height="8" fill="none" stroke="#2f9e44" stroke-width="1.8"/><path d="M1 9h4M13 9h4M9 1v4M9 13v4" stroke="${K}" stroke-width="1.2"/>`),
+  pin: svg(`<path d="M6 2h6l-1 5 3 3H4l3-3zM9 10v6" fill="none" stroke="${K}" stroke-width="1.5"/>`),
+  caret: `<svg viewBox="0 0 8 8" width="8" height="8"><path d="M1 2.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`,
+};

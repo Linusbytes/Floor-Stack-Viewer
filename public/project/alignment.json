@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "units": "px at 200 dpi",
+  "reference": "ACMV04_01",
+  "generatedBy": "tools/auto-align.mjs",
+  "sheets": {
+    "ACMVB1_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": 0,
+      "ty": 54,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 75,
+        "ratio": 3.95,
+        "spreadPx": 0.086
+      }
+    },
+    "ACMV01_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": 0,
+      "ty": 54,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 121,
+        "ratio": 5.04,
+        "spreadPx": 0.105
+      }
+    },
+    "ACMV02_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": 0,
+      "ty": 0.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 626,
+        "ratio": 11.18,
+        "spreadPx": 0.164
+      }
+    },
+    "ACMV03_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": 0,
+      "ty": -123.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 1757,
+        "ratio": 17.4,
+        "spreadPx": 0.138
+      }
+    },
+    "ACMV04_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": 0,
+      "ty": 0
+    },
+    "ACMV05_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": 0,
+      "ty": 0,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 2241,
+        "ratio": 14.37,
+        "spreadPx": 0.224
+      }
+    },
+    "ACMV06_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": -0.667,
+      "ty": -113.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 1152,
+        "ratio": 14.4,
+        "spreadPx": 0.241
+      }
+    },
+    "ACMV07_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": 0,
+      "ty": -138.667,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 1220,
+        "ratio": 13.41,
+        "spreadPx": 0.259
+      }
+    },
+    "ACMV08_01": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": 0,
+      "ty": -61.667,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 494,
+        "ratio": 7.37,
+        "spreadPx": 0.154
+      }
+    },
+    "ACMV02_02": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": -2,
+      "ty": -54.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 232,
+        "ratio": 13.65,
+        "spreadPx": 0.24
+      }
+    },
+    "ACMV03_02": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": -2,
+      "ty": -54.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 583,
+        "ratio": 13.88,
+        "spreadPx": 0.104
+      }
+    },
+    "ACMV04_02": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": -2,
+      "ty": -54.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 534,
+        "ratio": 12.14,
+        "spreadPx": 0.103
+      }
+    },
+    "ACMV05_02": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": -2,
+      "ty": -54.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 474,
+        "ratio": 14.81,
+        "spreadPx": 0.108
+      }
+    },
+    "ACMV06_02": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": -2,
+      "ty": -54.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 540,
+        "ratio": 15,
+        "spreadPx": 0.105
+      }
+    },
+    "ACMV07_02": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": -2,
+      "ty": -54.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 617,
+        "ratio": 14.02,
+        "spreadPx": 0.107
+      }
+    },
+    "ACMV08_02": {
+      "scale": 1,
+      "rotation": 0,
+      "tx": -2,
+      "ty": -54.333,
+      "auto": {
+        "method": "vector-base",
+        "against": "ACMV04_01",
+        "votes": 609,
+        "ratio": 13.84,
+        "spreadPx": 0.107
+      }
+    }
+  }
+}

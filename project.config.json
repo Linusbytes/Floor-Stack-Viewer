@@ -1,0 +1,30 @@
+{
+  "name": "P26079 Block 5",
+  "dpi": 200,
+  "tileSize": 512,
+  "levels": ["B1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"],
+  "sets": [
+    { "id": "AC", "name": "ACMV _01 (AC)", "scale": 150 },
+    { "id": "MV", "name": "ACMV _02 (MV)", "scale": 150 }
+  ],
+  "defaultSets": ["AC"],
+  "sheets": [
+    { "id": "ACMVB1_01", "level": "B1", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMVB1_01.pdf", "page": 1 },
+    { "id": "ACMV01_01", "level": "L1", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV01_01.pdf", "page": 1 },
+    { "id": "ACMV02_01", "level": "L2", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV02_01.pdf", "page": 1 },
+    { "id": "ACMV03_01", "level": "L3", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV03_01.pdf", "page": 1 },
+    { "id": "ACMV04_01", "level": "L4", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV04_01.pdf", "page": 1 },
+    { "id": "ACMV05_01", "level": "L5", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV05_01.pdf", "page": 1 },
+    { "id": "ACMV06_01", "level": "L6", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV06_01.pdf", "page": 1 },
+    { "id": "ACMV07_01", "level": "L7", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV07_01.pdf", "page": 1 },
+    { "id": "ACMV08_01", "level": "L8", "set": "AC", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV08_01.pdf", "page": 1 },
+
+    { "id": "ACMV02_02", "level": "L2", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV02_02.pdf", "page": 1 },
+    { "id": "ACMV03_02", "level": "L3", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV03_02.pdf", "page": 1 },
+    { "id": "ACMV04_02", "level": "L4", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV04_02.pdf", "page": 1 },
+    { "id": "ACMV05_02", "level": "L5", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV05_02.pdf", "page": 1 },
+    { "id": "ACMV06_02", "level": "L6", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV06_02.pdf", "page": 1 },
+    { "id": "ACMV07_02", "level": "L7", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV07_02.pdf", "page": 1 },
+    { "id": "ACMV08_02", "level": "L8", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV08_02.pdf", "page": 1 }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "floor-stack-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cycle through aligned building floor plans as see-through layers to trace risers between floors.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "build:pages": "npm run build && node tools/build-pages.mjs",
+    "preview": "vite preview",
+    "tiles": "node tools/build-tiles.mjs",
+    "align": "node tools/auto-align.mjs",
+    "text": "node tools/build-text.mjs",
+    "inspect": "node tools/inspect-pdfs.mjs",
+    "typecheck": "tsc",
+    "test": "node --test tests/"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "pdf-lib": "^1.17.1"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^0.1.65",
+    "pdfjs-dist": "^4.10.38",
+    "sharp": "^0.35.6",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

@@ -1,0 +1,216 @@
+// Import / export of markups: annotated sheet PDFs (PDF-XChange / Acrobat
+// compatible), XFDF per sheet, flattened copies, and markups.json. The PDF
+// work itself is in pdfio.ts / xfdf.ts (pdf-lib, loaded on first use).
+import * as A from '../actions.ts';
+import { S, alignMat, sheetById, toast } from '../state.ts';
+import type { SheetInfo } from '../types.ts';
+import { el } from './commentsUi.ts';
+import type { Markup } from './model.ts';
+import { MK, markupFileText, measureLabel, mmPerStackPx, openMarkupFile, pushUndo, touched } from './store.ts';
+
+type PdfIo = typeof import('./pdfio.ts');
+type Xfdf = typeof import('./xfdf.ts');
+let io: Promise<[PdfIo, Xfdf]> | null = null;
+const lib = () => (io ??= Promise.all([import('./pdfio.ts'), import('./xfdf.ts')]));
+
+async function sheetBytes(sh: SheetInfo): Promise<Uint8Array> {
+  const res = await fetch(S.base + sh.pdf, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`${sh.pdf}: HTTP ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+function ctxOf(sh: SheetInfo) {
+  return { id: sh.id, level: sh.level, dpi: S.project.dpi, align: alignMat(sh.id), fileName: sh.source, mmPerStackPx: mmPerStackPx(sh.id) };
+}
+
+const base = (name: string) => name.replace(/\.[^.]+$/, '');
+
+/** Saves several files: into a folder the user picks when the browser allows it, otherwise as downloads. */
+async function saveMany(files: { name: string; data: BlobPart; mime: string }[]): Promise<void> {
+  if (files.length === 1) return A.saveFile(files[0].name, files[0].data, files[0].mime);
+  const pick = (window as any).showDirectoryPicker;
+  if (pick) {
+    try {
+      const dir = await pick({ mode: 'readwrite' });
+      for (const f of files) {
+        const h = await dir.getFileHandle(f.name, { create: true });
+        const w = await h.createWritable();
+        await w.write(new Blob([f.data], { type: f.mime }));
+        await w.close();
+      }
+      toast(`Saved ${files.length} files to ${dir.name}`);
+      return;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+    }
+  }
+  for (const f of files) await A.saveFile(f.name, f.data, f.mime);
+}
+
+export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Promise<void> {
+  if (kind === 'json') return A.saveFile('markups.json', markupFileText(), 'application/json');
+  const bySheet = new Map<string, Markup[]>();
+  for (const m of MK.list) {
+    if (!m.sheet || (kind === 'flat' && m.hidden)) continue;
+    if (!bySheet.has(m.sheet)) bySheet.set(m.sheet, []);
+    bySheet.get(m.sheet)!.push(m);
+  }
+  if (!bySheet.size) return toast('No markups to export');
+  toast(`Exporting ${bySheet.size} sheet${bySheet.size > 1 ? 's' : ''}…`);
+  const [pdfio, xfdf] = await lib();
+  const files: { name: string; data: BlobPart; mime: string }[] = [];
+  try {
+    for (const [id, ms] of bySheet) {
+      const sh = sheetById(id);
+      if (!sh?.pdf) continue;
+      const bytes = await sheetBytes(sh);
+      const ctx = ctxOf(sh);
+      if (kind === 'xfdf') {
+        const geom = await pdfio.pageGeomOf(bytes, sh.page ?? 1);
+        files.push({ name: `${base(sh.source)}.xfdf`, data: xfdf.writeXfdf(ctx, geom, ms, sh.source, measureLabel), mime: 'application/vnd.adobe.xfdf' });
+      } else {
+        const out = await pdfio.exportAnnotatedPdf(bytes, ctx, ms, { flatten: kind === 'flat', label: measureLabel, page: sh.page ?? 1 });
+        files.push({ name: `${base(sh.source)}${kind === 'flat' ? '_flattened' : '_comments'}.pdf`, data: out as BlobPart, mime: 'application/pdf' });
+      }
+    }
+    await saveMany(files);
+    if (kind !== 'flat') {
+      // remember where each markup went, so a later import can tell a deletion from "never exported"
+      for (const [id, ms] of bySheet) for (const m of ms) m.exported = [...new Set([...(m.exported ?? []), id])];
+      MK.dirty = true;
+      touched();
+    }
+  } catch (err: any) {
+    console.error(err);
+    toast(`Export failed: ${err?.message ?? err}`);
+  }
+}
+
+// ---------------------------------------------------------------- import
+function pickFiles(accept: string): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = accept;
+    input.multiple = true;
+    input.onchange = () => resolve([...(input.files ?? [])]);
+    input.click();
+  });
+}
+
+/** The sheet a file belongs to: its name contains a sheet id or the sheet's PDF name. */
+export function sheetForName(name: string, hint?: string): SheetInfo | undefined {
+  const n = (hint ? `${hint} ` : '') + name;
+  const up = n.toUpperCase();
+  return (
+    S.project.sheets.find((s) => up.includes(base(s.source).toUpperCase())) ??
+    [...S.project.sheets].sort((a, b) => b.id.length - a.id.length).find((s) => up.includes(s.id.toUpperCase()))
+  );
+}
+
+function chooseSheet(file: string): Promise<SheetInfo | null> {
+  return new Promise((resolve) => {
+    const sel = el('select', null, ...S.project.sheets.map((s) => el('option', { value: s.id, selected: sheetsOnFocus().includes(s.id) }, `${s.level} · ${s.id}`)));
+    const box = popover(el('div', null, el('b', null, file), el('div', { class: 'dim' }, 'Which sheet?')), [sel], (ok) => resolve(ok ? sheetById(sel.value) ?? null : null));
+    void box;
+  });
+}
+
+const sheetsOnFocus = () => S.project.sheets.filter((s) => s.level === S.levels[S.focus]).map((s) => s.id);
+
+function popover(head: HTMLElement, body: HTMLElement[], done: (ok: boolean) => void): HTMLElement {
+  const box = el('div', { class: 'imp-pop', role: 'dialog' });
+  const finish = (ok: boolean) => {
+    box.remove();
+    done(ok);
+  };
+  box.append(head, ...body, el('div', { class: 'buttons' },
+    el('button', { class: 'pb on', onclick: () => finish(true) }, 'Import'),
+    el('button', { class: 'pb', onclick: () => finish(false) }, 'Cancel')));
+  box.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') finish(false);
+    if (e.key === 'Enter') finish(true);
+  });
+  document.getElementById('stage')!.append(box);
+  (box.querySelector('button.on') as HTMLButtonElement)?.focus();
+  return box;
+}
+
+interface Found {
+  markup: Markup | null;
+  author: string;
+  subject: string;
+  subtype: string;
+  isShx: boolean;
+  isReplyOrState: boolean;
+}
+
+/** Lets the user choose which authors' annotations to import; drawing text (AutoCAD SHX) starts unticked. */
+function chooseAuthors(file: string, sheet: SheetInfo, found: Found[]): Promise<Markup[] | null> {
+  const usable = found.filter((f) => f.markup && !f.isReplyOrState);
+  const groups = new Map<string, { n: number; shx: boolean }>();
+  for (const f of usable) {
+    const k = f.author || '(no author)';
+    const g = groups.get(k) ?? { n: 0, shx: false };
+    g.n++;
+    g.shx ||= f.isShx;
+    groups.set(k, g);
+  }
+  if (!groups.size) {
+    toast(`${file}: no comments found`);
+    return Promise.resolve([]);
+  }
+  return new Promise((resolve) => {
+    const checks = [...groups.entries()].map(([a, g]) => {
+      const input = el('input', { type: 'checkbox', checked: !g.shx, value: a });
+      return el('label', { class: 'check', title: g.shx ? 'Text of the drawing itself (AutoCAD SHX), not comments' : '' }, input, `${a} (${g.n})`, g.shx ? el('span', { class: 'dim' }, ' drawing text') : null);
+    });
+    popover(el('div', null, el('b', null, file), el('div', { class: 'dim' }, `→ ${sheet.level} · ${sheet.id}`)), checks, (ok) => {
+      if (!ok) return resolve(null);
+      const keep = new Set(checks.map((c) => c.querySelector('input')!).filter((i) => i.checked).map((i) => i.value));
+      resolve(usable.filter((f) => keep.has(f.author || '(no author)')).map((f) => f.markup!));
+    });
+  });
+}
+
+export async function importMarkups(files?: File[]): Promise<void> {
+  files ??= await pickFiles('.pdf,.xfdf,.json');
+  if (!files.length) return;
+  for (const file of files) {
+    try {
+      if (/\.json$/i.test(file.name)) {
+        const n = openMarkupFile(await file.text());
+        toast(`Loaded ${n} markups from ${file.name}`);
+        continue;
+      }
+      const [pdfio, xfdf] = await lib();
+      let hint: string | undefined;
+      let text = '';
+      if (/\.xfdf$/i.test(file.name)) {
+        text = await file.text();
+        hint = /<f\s+href="([^"]*)"/i.exec(text)?.[1];
+      }
+      const sheet = sheetForName(file.name, hint) ?? (await chooseSheet(file.name));
+      if (!sheet) continue;
+      const ctx = ctxOf(sheet);
+      let found: Found[];
+      if (text) {
+        const geom = await pdfio.pageGeomOf(await sheetBytes(sheet), sheet.page ?? 1);
+        found = xfdf.readXfdf(text, ctx, geom);
+      } else {
+        found = (await pdfio.readPdfAnnotations(new Uint8Array(await file.arrayBuffer()), ctx, sheet.page ?? 1)).annots;
+      }
+      const chosen = await chooseAuthors(file.name, sheet, found);
+      if (!chosen) continue;
+      pushUndo();
+      const r = pdfio.mergeImport(MK.list, chosen, [sheet.id], file.name);
+      MK.list = r.markups;
+      touched();
+      toast(`${file.name}: ${r.added} new · ${r.updated} updated · ${r.unchanged} unchanged` + (r.missing ? ` · ${r.missing} missing (flagged, not deleted)` : ''));
+    } catch (err: any) {
+      console.error(err);
+      toast(`Could not import ${file.name}: ${err?.message ?? err}`);
+    }
+  }
+}

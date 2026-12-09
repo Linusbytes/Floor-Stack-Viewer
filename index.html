@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <title>Floor Stack Viewer</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 5l7-3 7 3-7 3z' fill='%234dabf7'/%3E%3Cpath d='M1 8l7 3 7-3M1 11l7 3 7-3' fill='none' stroke='%234dabf7'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="topbar"></header>
+      <div id="ribbon" role="toolbar" aria-label="Comment tools"></div>
+      <nav id="rail" aria-label="Levels"></nav>
+      <main id="stage">
+        <canvas id="view"></canvas>
+        <div id="hud-level"></div>
+        <div id="status">Loading…</div>
+        <div id="toast" role="status"></div>
+      </main>
+      <aside id="side">
+        <div id="side-stack" class="pane"></div>
+        <div id="side-comments" class="pane" hidden></div>
+        <div id="side-issues" class="pane" hidden></div>
+        <div id="side-search" class="pane" hidden></div>
+      </aside>
+    </div>
+    <div id="help">
+      <div class="card">
+        <h2>Controls</h2>
+        <table>
+          <tr><th>Mouse wheel</th><td>Change level (snaps to each floor)</td></tr>
+          <tr><th>Ctrl + wheel / pinch</th><td>Zoom at the cursor</td></tr>
+          <tr><th>Drag</th><td>Pan (shared by all levels)</td></tr>
+          <tr><th>PgUp / PgDn, ] / [</th><td>Level up / down</td></tr>
+          <tr><th>1 – 9</th><td>Jump to level (1 = lowest)</td></tr>
+          <tr><th>Ctrl + click rail</th><td>Pick exact non-adjacent floors (e.g. L1 + L6); drag range handles to return</td></tr>
+          <tr><th>G</th><td>Ghost levels on / off</td></tr>
+          <tr><th>U / J</th><td>Depth window: one floor more above / below (Shift: fewer)</td></tr>
+          <tr><th>W, 0</th><td>Cycle depth presets (±1, above, below, all, focus); 0 = this floor only</td></tr>
+          <tr><th>O</th><td>Cycle ghost opacity 15 / 35 / 60 / 100%</td></tr>
+          <tr><th>X</th><td>Crosshair at the cursor; Shift+click (or Shift+X) pins it to a point, Esc unpins</td></tr>
+          <tr><th>D</th><td>Compare two levels: focus level red, the other (below, above or any level picked in the legend) blue, identical linework dark</td></tr>
+          <tr><th>L</th><td>Spyglass lens at the cursor showing another level alone; Shift+L flips below/above, Alt+wheel resizes</td></tr>
+          <tr><th>Y</th><td>Swipe: drag the divider, focus level left, the other level right; Shift+Y flips below/above</td></tr>
+          <tr><th>S / Shift+S</th><td>Snapshot of the view to the clipboard / drag a region first (▾ on the camera: PNG, PDF)</td></tr>
+          <tr><th>Ctrl+F</th><td>Find a tag on every floor (* ? wildcards, /regex/); Enter next, Shift+Enter previous</td></tr>
+          <tr><th>Shift+N · T · Shift+T</th><td>Sticky note · text box · typewriter</td></tr>
+          <tr><th>Shift+A · R · Shift+R</th><td>Arrow · rectangle · oval</td></tr>
+          <tr><th>Q · Shift+Q · K</th><td>Cloud · polygon · pencil (Shift+K eraser)</td></tr>
+          <tr><th>Shift+H</th><td>Highlight area</td></tr>
+          <tr><th>Z · Shift+Z</th><td>Measure distance · area (snaps to linework; Shift = orthogonal)</td></tr>
+          <tr><th>I</th><td>Make the selected markup an issue</td></tr>
+          <tr><th>Shift+C · Shift+I</th><td>Comment list · issue register</td></tr>
+          <tr><th>Del · Ctrl+C / Ctrl+V</th><td>Delete markup · copy, then paste on another level at the same place</td></tr>
+          <tr><th>V</th><td>3D exploded view: drag rotates, Shift+drag pans, Ctrl+wheel zooms, click a level to open it</td></tr>
+          <tr><th>N</th><td>Back to the previous level (flip between two floors in place)</td></tr>
+          <tr><th>M</th><td>Locator: hide / show (click = go there, drag = pan, wheel = zoom)</td></tr>
+          <tr><th>H</th><td>Floor badge legend on / off</td></tr>
+          <tr><th>F, + / −</th><td>Fit to window, zoom in / out</td></tr>
+          <tr><th>Arrow keys</th><td>Pan (alignment mode: nudge 1 px, Shift 10 px)</td></tr>
+          <tr><th>E</th><td>Edit risers: click to add, drag to move, I include, Del delete</td></tr>
+          <tr><th>Ctrl+Z / Ctrl+Y</th><td>Undo / redo (markups; register edits while in Edit risers)</td></tr>
+          <tr><th>B</th><td>Bookmark this view (level, pan/zoom, sheet sets); click a bookmark to return</td></tr>
+          <tr><th>C</th><td>Pin: the next click pins a quick note to that point on the focus level</td></tr>
+          <tr><th>P</th><td>Export the current view as a one-page PDF with the stamp strip</td></tr>
+          <tr><th>A</th><td>Alignment mode: click matching grid intersections; , . rotate</td></tr>
+          <tr><th>Esc</th><td>Deselect, then leave the current mode</td></tr>
+        </table>
+        <p>Click anywhere to close.</p>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
