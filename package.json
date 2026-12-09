@@ -14,7 +14,7 @@
     "text": "node tools/build-text.mjs",
     "inspect": "node tools/inspect-pdfs.mjs",
     "typecheck": "tsc",
-    "test": "node --test tests/"
+    "test": "node --test \"tests/*.test.ts\""
   },
   "dependencies": {
     "fflate": "^0.8.2",
