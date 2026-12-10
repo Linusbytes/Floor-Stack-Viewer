@@ -42,6 +42,8 @@ export function pdfDoc(url: string): Promise<PdfDoc> {
 }
 
 export function sheetPdfUrl(base: string, sheet: SheetInfo): string {
+  // an uploaded drawing is a blob: URL of the file kept in this browser (local/localsheets.ts)
+  if (sheet.pdf && /^(?:blob|data|https?):/i.test(sheet.pdf)) return sheet.pdf;
   return new URL(base + sheet.pdf, location.href).href;
 }
 
@@ -61,6 +63,11 @@ export function holdWarmWhile(fn: () => boolean): void {
 /** The user is interacting: warm-up work waits until they stop. */
 export function pdfUserBusy(ms = 600): void {
   busyUntil = performance.now() + ms;
+}
+
+/** Nothing on screen is loading or sharpening and the user is not interacting: background PDF work may run. */
+export function pdfQuiet(): boolean {
+  return performance.now() >= busyUntil && !screenBusy();
 }
 
 /** Sheets to have ready, most important first. Replaces the previous wish list. */

@@ -2,6 +2,7 @@
 // compatible), XFDF per sheet, flattened copies, and markups.json. The PDF
 // work itself is in pdfio.ts / xfdf.ts (pdf-lib, loaded on first use).
 import * as A from '../actions.ts';
+import { sheetPdfUrl } from '../pdfdocs.ts';
 import { S, alignMat, sheetById, toast } from '../state.ts';
 import type { SheetInfo } from '../types.ts';
 import { el } from './commentsUi.ts';
@@ -14,8 +15,8 @@ let io: Promise<[PdfIo, Xfdf]> | null = null;
 const lib = () => (io ??= Promise.all([import('./pdfio.ts'), import('./xfdf.ts')]));
 
 async function sheetBytes(sh: SheetInfo): Promise<Uint8Array> {
-  const res = await fetch(S.base + sh.pdf, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`${sh.pdf}: HTTP ${res.status}`);
+  const res = await fetch(sheetPdfUrl(S.base, sh), { cache: 'no-store' });
+  if (!res.ok) throw new Error(`${sh.source}: HTTP ${res.status}`);
   return new Uint8Array(await res.arrayBuffer());
 }
 

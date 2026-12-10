@@ -6,6 +6,7 @@ import { GLSheets, type Clip, type SheetStyle } from './glsheets.ts';
 import { drawLensOverlay, lensClip, lensLevel } from './lens.ts';
 import { drawPins } from './notes.ts';
 import { drawMarkups } from './markup/draw.ts';
+import { drawSnap } from './markup/snap.ts';
 import { drawToolOverlay } from './markup/tools.ts';
 import { drawSearchHits } from './search/searchUi.ts';
 import { SHARP_FROM, SharpPass, type SharpWant } from './sharp.ts';
@@ -14,6 +15,7 @@ import { holdWarmWhile, pdfUserBusy, warmSheets } from './pdfdocs.ts';
 import {
   S,
   alignMat,
+  compareId,
   depthReach,
   emit,
   focusAmount,
@@ -312,12 +314,12 @@ export class Renderer {
       this.drawGL();
     } else if (S.mode === 'align') {
       const active = sheetById(S.alignSheet);
-      const ref = sheetById(referenceId());
+      const ref = sheetById(compareId());
       if (ref && ref !== active) {
         const li = S.levels.indexOf(ref.level);
-        this.drawSheet(ref, 0.55, levelTint(Math.max(0, li)), 1);
+        this.drawSheet(ref, S.alignColours ? 0.9 : 0.55, S.alignColours ? DIFF_OTHER : levelTint(Math.max(0, li)), 1);
       }
-      if (active) this.drawSheet(active, 1, null, 0);
+      if (active) this.drawSheet(active, 1, S.alignColours && ref && ref !== active ? DIFF_FOCUS : null, S.alignColours && ref && ref !== active ? 1 : 0);
     } else if (diffActive()) {
       drawDiff(ctx, this.diffLayer);
     } else {
@@ -376,12 +378,14 @@ export class Renderer {
 
     if (S.mode === 'align') {
       const active = sheetById(S.alignSheet);
-      const ref = sheetById(referenceId());
-      if (ref && ref !== active) {
+      const ref = sheetById(compareId());
+      const two = !!ref && ref !== active;
+      // contrasting colours: the sheet underneath blue, the one being aligned red; where they agree the lines are dark
+      if (ref && two) {
         const li = Math.max(0, S.levels.indexOf(ref.level));
-        put(ref, { alpha: 0.55, tint: levelTint(li), tintAmt: 1, filter: 2, halftone: 0 });
+        put(ref, S.alignColours ? { alpha: 0.9, tint: DIFF_OTHER, tintAmt: 1, filter: 2, halftone: 0 } : { alpha: 0.55, tint: levelTint(li), tintAmt: 1, filter: 2, halftone: 0 });
       }
-      if (active) put(active, { alpha: 1, tint: null, tintAmt: 0, filter: 0, halftone: 0 });
+      if (active) put(active, S.alignColours && two ? { alpha: 1, tint: DIFF_FOCUS, tintAmt: 1, filter: 2, halftone: 0 } : { alpha: 1, tint: null, tintAmt: 0, filter: 0, halftone: 0 });
     } else if (diffActive()) {
       const other = diffOther(Math.round(S.focusPos));
       const fixed = st.diffWith != null;
@@ -451,6 +455,19 @@ export class Renderer {
     emit('status');
   }
 
+  /** Drops every picture of a sheet (an uploaded file was replaced or removed) and redraws. */
+  forgetSheet(id: string): void {
+    this.gl?.forgetSheet(id);
+    this.cache.forgetSheet(id);
+    for (const [k, L] of [...this.layers]) {
+      if (!k.startsWith(id + '|')) continue;
+      L.canvas.width = L.canvas.height = 0;
+      this.layers.delete(k);
+    }
+    this.sharp?.forget(id);
+    this.request();
+  }
+
   info(): { gl: boolean; sharpBusy: number; sharpLog: string[]; tiles: number; patches: number; patchMB: number } {
     return { gl: !!this.gl?.ok, sharpBusy: this.sharp?.busy ?? 0, sharpLog: this.sharp?.log ?? [], ...(this.gl?.stats() ?? { tiles: 0, patches: 0, patchMB: 0 }) };
   }
@@ -503,7 +520,7 @@ export class Renderer {
     sc.imageSmoothingQuality = 'high';
 
     const base = baseLevel(sheet);
-    const ready: [HTMLImageElement, TileRect][] = [];
+    const ready: [HTMLImageElement | ImageBitmap, TileRect][] = [];
     let complete = true;
     for (const t of tilesInRect(sheet, level, ...rect)) {
       const img = this.cache.get(sheet, level, t.c, t.r, level === base);
@@ -812,6 +829,8 @@ export class Renderer {
         ctx.fillText(String(i + 1), p[0] + 6, p[1] - 6);
       }
     }
+    // the linework point the next click lands on (square = endpoint, triangle = midpoint, X = intersection)
+    if (S.alignHover) drawSnap(ctx, S.alignHover, this.toScreen(S.alignHover.p));
     emit('status');
   }
 }

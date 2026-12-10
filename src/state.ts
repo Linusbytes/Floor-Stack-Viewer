@@ -106,6 +106,21 @@ export const S = {
   alignBase: '',
   alignSheet: null as string | null,
   alignSlot: 0,
+  /** alignment states to go back / forward to (Ctrl+Z / Ctrl+Y in alignment mode) */
+  alignUndo: [] as string[],
+  alignRedo: [] as string[],
+  /** alignment mode: the sheet shown underneath to align against (null = the reference sheet) */
+  alignCompare: null as string | null,
+  /** alignment mode: the two sheets in contrasting colours (red over blue), so a mismatch shows as a double line */
+  alignColours: true,
+  /** alignment mode: clicks snap to the drawing's linework */
+  alignSnap: true,
+  /** alignment mode: a plain drag moves the sheet instead of the view */
+  alignDrag: false,
+  /** linework point under the cursor in alignment mode (building px), drawn as a marker */
+  alignHover: null as null | { p: Pt; kind: 'end' | 'mid' | 'int' },
+  /** auto-alignment running: "3 / 16" style progress, or '' */
+  alignBusy: '',
 
   register: null as unknown as Register,
   regDirty: false,
@@ -438,8 +453,61 @@ export function fitSheet(id: string): boolean {
   return true;
 }
 
+const alignSaved = new Set<() => void>();
+/** Called whenever the alignment is saved (uploaded drawings keep a copy of theirs with the file). */
+export function onAlignSaved(fn: () => void): void {
+  alignSaved.add(fn);
+}
+
 export function saveAlignmentLocal(): void {
   store.set('alignment', { base: S.alignBase, data: JSON.stringify(S.alignment), dirty: S.alignDirty });
+  alignSaved.forEach((fn) => fn());
+}
+
+/** Sets a sheet's transform from an automatic match, keeping the evidence (lines, spread). */
+export function setAlignAuto(id: string, al: SheetAlign, auto: NonNullable<SheetAlign['auto']>): void {
+  S.alignment.sheets[id] = { scale: al.scale, rotation: al.rotation, tx: al.tx, ty: al.ty, points: S.alignment.sheets[id]?.points, auto };
+  S.alignDirty = true;
+  saveAlignmentLocal();
+}
+
+// ---- undo / redo of alignment changes
+let lastUndoTag = '';
+let lastUndoAt = 0;
+/**
+ * Call before changing the alignment. Changes with the same tag within a second (a run of nudges, a drag)
+ * are one step.
+ */
+export function pushAlignUndo(tag = ''): void {
+  const now = Date.now();
+  if (tag && tag === lastUndoTag && now - lastUndoAt < 1000) {
+    lastUndoAt = now;
+    return;
+  }
+  lastUndoTag = tag;
+  lastUndoAt = now;
+  S.alignUndo.push(JSON.stringify(S.alignment));
+  if (S.alignUndo.length > 100) S.alignUndo.shift();
+  S.alignRedo.length = 0;
+}
+
+function swapAlign(from: string[], to: string[]): boolean {
+  const snap = from.pop();
+  if (!snap) return false;
+  to.push(JSON.stringify(S.alignment));
+  S.alignment = JSON.parse(snap) as AlignmentFile;
+  lastUndoTag = '';
+  S.alignDirty = true;
+  saveAlignmentLocal();
+  return true;
+}
+export const undoAlign = (): boolean => swapAlign(S.alignUndo, S.alignRedo);
+export const redoAlign = (): boolean => swapAlign(S.alignRedo, S.alignUndo);
+
+/** The sheet drawn underneath in alignment mode: the chosen one, else the reference sheet. */
+export function compareId(): string {
+  const c = S.alignCompare;
+  return c && sheetById(c) && c !== S.alignSheet ? c : referenceId();
 }
 
 /** Rounded copy for writing to alignment.json. */

@@ -1,8 +1,8 @@
 // Snapping to the drawing's own linework: endpoints, midpoints and intersections
 // of the vector segments in the sheet PDF (read once per sheet with pdf.js, in
 // its worker; the tiles are only pictures). Used by the measure tools and Calibrate.
-import { apply, type Mat } from '../affine.ts';
-import { pdfDoc, pdfjs, sheetPdfUrl } from '../pdfdocs.ts';
+import { IDENTITY, apply, matOf, type Mat } from '../affine.ts';
+import { sheetLinework } from '../align/vector.ts';
 import { S, alignMat, sheetById } from '../state.ts';
 import type { Pt, SheetInfo } from '../types.ts';
 
@@ -36,94 +36,22 @@ function slicer(budgetMs = 8): () => Promise<void> | null {
   };
 }
 
-const mulM = (a: number[], b: number[]): number[] => [
-  a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
-  a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
-  a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
-];
-
-/** Stroked straight segments of a page in sheet px (same walk as tools/lib/vector.mjs). */
-async function readSegments(sheet: SheetInfo): Promise<number[]> {
-  const L = await pdfjs();
-  const doc = await pdfDoc(sheetPdfUrl(S.base, sheet)); // shared with the sharp pass: no second download or parse
-  const pause = slicer();
-  {
-    const page = await doc.getPage(sheet.page ?? 1);
-    const vp = page.getViewport({ scale: S.project.dpi / 72 });
-    const ops = await page.getOperatorList();
-    const O = L.OPS as Record<string, number>;
-    const strokeOps = new Set([O.stroke, O.closeStroke, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]);
-    const clearOps = new Set([O.fill, O.eoFill, O.endPath]);
-    let ctm = [...vp.transform];
-    const stack: number[][] = [];
-    const out: number[] = [];
-    let pending: number[] = [];
-    let sx = 0, sy = 0, cx = 0, cy = 0, has = false;
-    const xf = (x: number, y: number) => [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
-    const move = (x: number, y: number) => { sx = cx = x; sy = cy = y; has = true; };
-    const line = (x: number, y: number) => {
-      if (!has) return move(x, y);
-      const a = xf(cx, cy), b = xf(x, y);
-      if (a[0] !== b[0] || a[1] !== b[1]) pending.push(a[0], a[1], b[0], b[1]);
-      cx = x; cy = y;
-    };
-    const close = () => { if (has && (cx !== sx || cy !== sy)) line(sx, sy); };
-    const rect = (x: number, y: number, w: number, h: number) => { move(x, y); line(x + w, y); line(x + w, y + h); line(x, y + h); close(); };
-    const flush = () => { for (const v of pending) out.push(v); pending = []; has = false; };
-    for (let i = 0; i < ops.fnArray.length; i++) {
-      if ((i & 1023) === 0) await pause();
-      const fn = ops.fnArray[i];
-      const a = ops.argsArray[i];
-      if (fn === O.save) stack.push([...ctm]);
-      else if (fn === O.restore) ctm = stack.pop() ?? ctm;
-      else if (fn === O.transform) ctm = mulM(ctm, a);
-      else if (fn === O.constructPath) {
-        if (Array.isArray(a[0])) {
-          const sub = a[0], co = a[1];
-          let p = 0;
-          for (const op of sub) {
-            if (op === O.moveTo) move(co[p++], co[p++]);
-            else if (op === O.lineTo) line(co[p++], co[p++]);
-            else if (op === O.rectangle) rect(co[p++], co[p++], co[p++], co[p++]);
-            else if (op === O.curveTo) { p += 4; cx = co[p++]; cy = co[p++]; }
-            else if (op === O.curveTo2 || op === O.curveTo3) { p += 2; cx = co[p++]; cy = co[p++]; }
-            else if (op === O.closePath) close();
-          }
-        } else if (typeof a[0] === 'number' && a[1]?.[0]) {
-          const buf = a[1][0];
-          for (let p = 0; p < buf.length;) {
-            const c = buf[p++];
-            if (c === 0) move(buf[p++], buf[p++]);
-            else if (c === 1) line(buf[p++], buf[p++]);
-            else if (c === 2) { p += 4; cx = buf[p++]; cy = buf[p++]; }
-            else if (c === 3) close();
-            else break;
-          }
-          if (strokeOps.has(a[0])) flush();
-          else { pending = []; has = false; }
-        }
-      } else if (strokeOps.has(fn)) {
-        if (fn === O.closeStroke || fn === O.closeFillStroke || fn === O.closeEOFillStroke) close();
-        flush();
-      } else if (clearOps.has(fn)) { pending = []; has = false; }
-    }
-    // no page.cleanup(): the document is shared, and cleanup would drop the sharp pass's cached drawing
-    return out;
-  }
+/** Stroked straight segments of a page in sheet px (align/vector.ts: read once, shared with auto-alignment). */
+async function readSegments(sheet: SheetInfo): Promise<ArrayLike<number>> {
+  return (await sheetLinework(S.base, S.project.dpi, sheet)).segs;
 }
-
 function key(cx: number, cy: number): string {
   return cx + ',' + cy;
 }
 
-function build(raw: number[], m: Mat, sig: string): Index {
+function build(raw: ArrayLike<number>, m: Mat, sig: string): Index {
   const idx: Index = { sig, segs: new Float64Array(raw.length), pts: new Map(), cells: new Map() };
   addSegments(idx, raw, m, 0, raw.length / 4);
   return idx;
 }
 
 /** Same as build, in slices that leave the browser free to draw between them. */
-async function buildSliced(raw: number[], m: Mat, sig: string): Promise<Index> {
+async function buildSliced(raw: ArrayLike<number>, m: Mat, sig: string): Promise<Index> {
   const idx: Index = { sig, segs: new Float64Array(raw.length), pts: new Map(), cells: new Map() };
   const n = raw.length / 4;
   const pause = slicer();
@@ -134,7 +62,7 @@ async function buildSliced(raw: number[], m: Mat, sig: string): Promise<Index> {
   return idx;
 }
 
-function addSegments(idx: Index, raw: number[], m: Mat, from: number, to: number): void {
+function addSegments(idx: Index, raw: ArrayLike<number>, m: Mat, from: number, to: number): void {
   const { segs, pts, cells } = idx;
   const addPt = (x: number, y: number, kind: number, len: number) => {
     const k = key(Math.floor(x / CELL), Math.floor(y / CELL));
@@ -194,6 +122,41 @@ async function indexFor(sheetId: string | undefined): Promise<Index | null> {
   return p;
 }
 
+// ---------------------------------------------------------------- sheet frame (alignment points)
+// Alignment control points live in a sheet's own px, and the sheet moves while it is being aligned:
+// an index in the sheet's own frame stays valid however its transform changes.
+const local = new Map<string, Index | Promise<Index | null> | null>();
+const SHEET_FRAME = matOf(IDENTITY);
+
+export function prefetchSheetFrame(sheetId: string | null): void {
+  const sh = sheetById(sheetId);
+  if (!sh?.pdf || local.has(sh.id)) return;
+  const p = readSegments(sh)
+    .then(async (raw) => {
+      const idx = await buildSliced(raw, SHEET_FRAME, 'sheet');
+      local.set(sh.id, idx);
+      return idx;
+    })
+    .catch(() => {
+      local.set(sh.id, null);
+      return null;
+    });
+  local.set(sh.id, p);
+}
+
+/** Nearest linework point (sheet px) within tol (sheet px) on that sheet, or null (also while still loading). */
+export function snapSheetFrame(sheetId: string, p: Pt, tol: number): Snap | null {
+  const idx = local.get(sheetId);
+  if (!idx || idx instanceof Promise) return null;
+  return snapIn([idx], p, tol);
+}
+
+/** Forget what was read of a sheet (its file was replaced). */
+export function forgetSnap(sheetId: string): void {
+  indexes.delete(sheetId);
+  local.delete(sheetId);
+}
+
 /** True once a sheet's linework is ready to snap to. */
 export function snapReady(sheetId: string | undefined): boolean {
   const v = sheetId ? indexes.get(sheetId) : undefined;
@@ -201,7 +164,7 @@ export function snapReady(sheetId: string | undefined): boolean {
 }
 
 /** Builds a snap index from raw sheet-px segments (x1 y1 x2 y2 …) and the sheet's alignment (tests use this directly). */
-export function buildSnapIndex(raw: number[], m: Mat): Index {
+export function buildSnapIndex(raw: ArrayLike<number>, m: Mat): Index {
   return build(raw, m, m.join(','));
 }
 export type { Index as SnapIndex };

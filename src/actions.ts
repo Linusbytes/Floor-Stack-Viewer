@@ -16,7 +16,10 @@ import {
   hash,
   levelSettings,
   pointsOf,
+  pushAlignUndo,
   pushUndo,
+  redoAlign,
+  undoAlign,
   rebuildRisers,
   referenceId,
   registerChanged,
@@ -411,6 +414,7 @@ function alignChanged(): void {
 export function setAlignPoint(building: Pt): void {
   const id = S.alignSheet;
   if (!id || alignLocked(id)) return;
+  pushAlignUndo();
   const p = apply(invert(alignMat(id)), building);
   const al = { ...getAlign(id), points: pointsOf(id) };
   al.points[S.alignSlot] = p;
@@ -424,6 +428,7 @@ export function setAlignPoint(building: Pt): void {
 export function clearAlignPoints(): void {
   const id = S.alignSheet;
   if (!id || alignLocked(id)) return;
+  pushAlignUndo();
   S.alignment.sheets[id] = { ...getAlign(id), points: [] };
   S.alignSlot = 0;
   alignChanged();
@@ -432,6 +437,7 @@ export function clearAlignPoints(): void {
 export function refit(all: boolean): void {
   const ids = all ? S.project.sheets.map((s) => s.id) : S.alignSheet ? [S.alignSheet] : [];
   let n = 0;
+  pushAlignUndo();
   for (const id of ids) {
     const sh = sheetById(id)!;
     if (levelSettings(S.levels.indexOf(sh.level))?.locked) continue;
@@ -444,6 +450,7 @@ export function refit(all: boolean): void {
 export function nudge(dx: number, dy: number): void {
   const id = S.alignSheet;
   if (!id || alignLocked(id)) return;
+  pushAlignUndo('nudge');
   const al = getAlign(id);
   setAlign(id, { ...al, tx: al.tx + dx, ty: al.ty + dy });
   alignChanged();
@@ -452,6 +459,7 @@ export function nudge(dx: number, dy: number): void {
 export function nudgeRotScale(dRot: number, kScale: number): void {
   const id = S.alignSheet;
   if (!id || alignLocked(id)) return;
+  pushAlignUndo('turn');
   const centre = renderer.toBuilding(renderer.width / 2, renderer.height / 2);
   setAlign(id, adjustAbout(getAlign(id), centre, dRot, kScale));
   alignChanged();
@@ -460,6 +468,7 @@ export function nudgeRotScale(dRot: number, kScale: number): void {
 export function resetAlign(): void {
   const id = S.alignSheet;
   if (!id || alignLocked(id)) return;
+  pushAlignUndo();
   setAlign(id, { scale: 1, rotation: 0, tx: 0, ty: 0, points: pointsOf(id) });
   alignChanged();
 }
@@ -471,6 +480,7 @@ export function copyAlignToLevel(): void {
   const { scale, rotation, tx, ty } = getAlign(src.id);
   const ref = referenceId();
   const others = S.project.sheets.filter((s) => s.level === src.level && s.id !== src.id && s.id !== ref);
+  pushAlignUndo();
   for (const o of others) setAlign(o.id, { scale, rotation, tx, ty });
   alignChanged();
   toast(others.length ? `Copied to ${others.map((o) => o.id).join(', ')} – turn those sheet sets on to check them` : 'No other sheets on this level');
@@ -478,9 +488,107 @@ export function copyAlignToLevel(): void {
 
 export function setReference(): void {
   if (!S.alignSheet) return;
+  pushAlignUndo();
   S.alignment.reference = S.alignSheet;
   alignChanged();
   toast(`${S.alignSheet} is now the reference sheet`);
+}
+
+/** Ctrl+Z / Ctrl+Y in alignment mode: back and forward through alignment changes. */
+export function alignUndoStep(redo = false): void {
+  if (!(redo ? redoAlign() : undoAlign())) {
+    toast(redo ? 'Nothing to redo' : 'No alignment change to undo');
+    return;
+  }
+  if (S.mode === 'align') pickAlignSheet();
+  emit('render', 'align', 'status', 'panels');
+}
+
+// ---- dragging the sheet itself (Alt+drag, or a plain drag with "Drag moves sheet" on)
+let dragFrom: { id: string; al: ReturnType<typeof getAlign>; x: number; y: number; pivot: Pt; a0: number } | null = null;
+
+/** Starts moving (or, with turn, rotating about the view centre) the sheet being aligned. Returns false if it cannot. */
+export function sheetDragStart(building: Pt): boolean {
+  const id = S.alignSheet;
+  if (!id || alignLocked(id)) return false;
+  if (id === referenceId() && S.project.sheets.length > 1 && !confirmedRefMove) {
+    toast('This is the reference sheet: the others are aligned to it. Drag again to move it anyway.');
+    confirmedRefMove = true;
+    return false;
+  }
+  pushAlignUndo();
+  const pivot = renderer.toBuilding(renderer.width / 2, renderer.height / 2);
+  dragFrom = { id, al: { ...getAlign(id) }, x: building[0], y: building[1], pivot, a0: Math.atan2(building[1] - pivot[1], building[0] - pivot[0]) };
+  return true;
+}
+let confirmedRefMove = false;
+
+export function sheetDragTo(building: Pt, turn: boolean): void {
+  const d = dragFrom;
+  if (!d) return;
+  const pts = pointsOf(d.id);
+  if (turn) {
+    const a = Math.atan2(building[1] - d.pivot[1], building[0] - d.pivot[0]);
+    setAlign(d.id, { ...adjustAbout(d.al, d.pivot, ((a - d.a0) * 180) / Math.PI, 1), points: pts });
+  } else setAlign(d.id, { ...d.al, tx: d.al.tx + building[0] - d.x, ty: d.al.ty + building[1] - d.y, points: pts });
+  emit('render', 'status');
+}
+
+export function sheetDragEnd(): void {
+  if (!dragFrom) return;
+  dragFrom = null;
+  alignChanged();
+}
+
+/** Sets scale / rotation / offset of the sheet being aligned from typed values. */
+export function setAlignValues(v: Partial<{ scale: number; rotation: number; tx: number; ty: number }>): void {
+  const id = S.alignSheet;
+  if (!id || alignLocked(id)) return;
+  const al = getAlign(id);
+  const next = { ...al, ...v };
+  if (![next.scale, next.rotation, next.tx, next.ty].every(Number.isFinite) || next.scale <= 0) return;
+  pushAlignUndo();
+  setAlign(id, next);
+  alignChanged();
+}
+
+interface AlignPrefs {
+  colours: boolean;
+  snap: boolean;
+  drag: boolean;
+}
+export function loadAlignPrefs(): void {
+  const p = store.get<AlignPrefs>('alignPrefs');
+  if (!p) return;
+  S.alignColours = p.colours ?? true;
+  S.alignSnap = p.snap ?? true;
+  S.alignDrag = p.drag ?? false;
+}
+export function setAlignPref(k: 'alignColours' | 'alignSnap' | 'alignDrag', v: boolean): void {
+  S[k] = v;
+  if (k === 'alignSnap' && !v) S.alignHover = null;
+  store.set('alignPrefs', { colours: S.alignColours, snap: S.alignSnap, drag: S.alignDrag });
+  emit('render', 'align', 'status');
+}
+
+/** The sheet shown underneath in alignment mode (null: the reference sheet). */
+export function setAlignCompare(id: string | null): void {
+  S.alignCompare = id && id !== referenceId() ? id : null;
+  emit('render', 'align');
+}
+
+/** Moves the view to control point k of the sheet being aligned. */
+export function gotoAlignPoint(k: number): void {
+  const id = S.alignSheet;
+  const p = id ? pointsOf(id)[k] : null;
+  if (!id || !p) return;
+  const b = apply(alignMat(id), p);
+  const z = Math.max(S.view.zoom, 1);
+  S.view.zoom = z;
+  S.view.x = renderer.width / 2 - b[0] * z;
+  S.view.y = renderer.height / 2 - b[1] * z;
+  saveSettings();
+  emit('render', 'status');
 }
 
 export function exportAlignment(): Promise<void> {
@@ -500,7 +608,10 @@ export function parseAlignment(text: string | null): AlignmentFile {
     const au = a.auto;
     if (au && typeof au === 'object') {
       const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-      out.sheets[id].auto = { method: typeof au.method === 'string' ? au.method : '', lines: n(au.lines), nextBest: n(au.nextBest), spreadPx: n(au.spreadPx) };
+      // tools/auto-align.mjs writes votes / ratio; the viewer writes lines / nextBest
+      const lines = n(au.lines) || n(au.votes);
+      const nextBest = n(au.nextBest) || (n(au.ratio) > 0 ? Math.round(lines / n(au.ratio)) : 0);
+      out.sheets[id].auto = { method: typeof au.method === 'string' ? au.method : '', lines, nextBest, spreadPx: n(au.spreadPx), ...(typeof au.against === 'string' ? { against: au.against } : {}) };
     }
   }
   return out;
@@ -510,7 +621,9 @@ export async function importAlignment(): Promise<void> {
   const file = await pickFile('.json');
   if (!file) return;
   try {
-    S.alignment = parseAlignment(await file.text());
+    const next = parseAlignment(await file.text());
+    pushAlignUndo();
+    S.alignment = next;
     alignChanged();
     emit('panels');
     toast(`Loaded alignment for ${Object.keys(S.alignment.sheets).length} sheets`);

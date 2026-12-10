@@ -5,6 +5,7 @@ import * as A from './actions.ts';
 import { apply, invert, mul, type Mat } from './affine.ts';
 import { clamp, fitZoom, planeMat, stackSegments, wrapDeg, type Camera3d } from './aidmath.ts';
 import { X } from './crosshair.ts';
+import { localPreview } from './local/localsheets.ts';
 import { shapePath } from './renderer.ts';
 import {
   S,
@@ -193,6 +194,10 @@ interface Preview {
   ready: boolean;
 }
 const previews = new Map<string, Preview>();
+/** A sheet's file was replaced or removed: its picture is read again. */
+export function forgetView3dPreview(id: string): void {
+  previews.delete(id);
+}
 
 function preview(sheet: SheetInfo): Preview {
   let p = previews.get(sheet.id);
@@ -205,7 +210,8 @@ function preview(sheet: SheetInfo): Preview {
       entry.ready = true;
       if (V.on) emit('render');
     };
-    img.src = S.base + sheet.tiles.replace(/[^/]+\/?$/, 'preview.jpg');
+    if (sheet.local) void localPreview(sheet).then((u) => (img.src = u)).catch(() => {});
+    else img.src = S.base + sheet.tiles.replace(/[^/]+\/?$/, 'preview.jpg');
   }
   return p;
 }

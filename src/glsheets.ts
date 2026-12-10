@@ -10,6 +10,7 @@
 // Beyond the pyramid's own resolution a sheet may have a "patch": the visible
 // part of the page re-rendered from the PDF at screen resolution (sharp.ts).
 import { apply, invert, type Mat } from './affine.ts';
+import { isDropped, localTile, onLocalRefined } from './local/localsheets.ts';
 import { baseLevel, levelFor } from './tiles.ts';
 import type { SheetInfo } from './types.ts';
 
@@ -52,6 +53,8 @@ export interface Patch {
 interface Tile {
   tex: WebGLTexture | null;
   img: HTMLImageElement | null;
+  /** an uploaded drawing's tile, made in the browser */
+  bmp: ImageBitmap | null;
   /** 0 loading, 1 decoded and waiting for upload, 2 on the GPU, 3 failed */
   state: 0 | 1 | 2 | 3;
   pinned: boolean;
@@ -163,6 +166,7 @@ export class GLSheets {
     this.onLoad = onLoad;
     this.canvas = this.newCanvas();
     this.init();
+    onLocalRefined((id, level, c, r) => this.refine(id, level, c, r));
   }
 
   private newCanvas(): HTMLCanvasElement {
@@ -287,8 +291,34 @@ export class GLSheets {
       return t;
     }
     if (!fetch) return null;
+    if (sheet.local) {
+      // an uploaded drawing: the tile is made from the file (local/localsheets.ts), not downloaded
+      this.localSheets.set(sheet.id, sheet);
+      const lt: Tile = { tex: null, img: null, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
+      this.tiles.set(key, lt);
+      this.pending++;
+      localTile(sheet, level, c, r)
+        .then((bmp) => {
+          if (this.tiles.get(key) !== lt) return bmp.close();
+          lt.bmp = bmp;
+          lt.state = 1;
+          lt.w = bmp.width;
+          lt.h = bmp.height;
+          this.uploads.push(lt);
+          this.onLoad();
+        })
+        .catch((err) => {
+          // pushed out by newer requests: forgotten, so it is asked for again if it is still on screen
+          if (isDropped(err)) {
+            if (this.tiles.get(key) === lt) this.tiles.delete(key);
+            this.onLoad();
+          } else lt.state = 3;
+        })
+        .finally(() => this.pending--);
+      return lt;
+    }
     const img = new Image();
-    t = { tex: null, img, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
+    t = { tex: null, img, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
     this.tiles.set(key, t);
     const entry = t;
     this.pending++;
@@ -332,9 +362,25 @@ export class GLSheets {
     let n = 0;
     while (this.uploads.length && (n < 2 || performance.now() - t0 < budgetMs)) {
       const t = this.uploads.shift()!;
-      if (t.state === 1 && t.img) {
-        const tex = this.texture(t.img);
+      const src = t.img ?? t.bmp;
+      if (t.state === 2 && t.bmp) {
+        // a tile first shown enlarged, now rendered from the file: the new picture takes the old one's place
+        const tex = this.texture(t.bmp);
+        t.bmp.close();
+        t.bmp = null;
+        if (tex) {
+          this.gl!.deleteTexture(t.tex);
+          t.tex = tex;
+          this.gen++;
+          n++;
+        }
+        continue;
+      }
+      if (t.state === 1 && src) {
+        const tex = this.texture(src);
         t.img = null;
+        t.bmp?.close();
+        t.bmp = null;
         if (!tex) {
           // the GPU had no room: forget the tile, it is fetched (from the browser cache) and tried again later
           t.state = 3;
@@ -522,6 +568,40 @@ export class GLSheets {
 
   dropAllPatches(): void {
     for (const id of [...this.patches.keys()]) this.dropPatch(id);
+    this.gen++;
+  }
+
+  private localSheets = new Map<string, SheetInfo>();
+
+  /** A tile of an uploaded drawing that was shown enlarged now exists rendered from the file: swap it in. */
+  private refine(sheetId: string, level: number, c: number, r: number): void {
+    const key = `${sheetId}/${level}/${c}_${r}`;
+    const t = this.tiles.get(key);
+    const sheet = this.localSheets.get(sheetId);
+    if (!t || !sheet || !this.ok) return;
+    if (t.state !== 2) return; // still on its way: it arrives as it is, and is asked for again when evicted
+    localTile(sheet, level, c, r)
+      .then((bmp) => {
+        if (this.tiles.get(key) !== t || t.state !== 2 || t.bmp) return bmp.close();
+        t.bmp = bmp;
+        this.uploads.push(t);
+        this.onLoad();
+      })
+      .catch(() => {});
+  }
+
+  /** Forgets every picture of a sheet (its file was replaced or removed). */
+  forgetSheet(id: string): void {
+    this.dropPatch(id);
+    for (const [k, t] of [...this.tiles]) {
+      if (!k.startsWith(id + '/')) continue;
+      if (t.tex) {
+        this.gl?.deleteTexture(t.tex);
+        this.onGpu--;
+      }
+      t.bmp?.close();
+      this.tiles.delete(k);
+    }
     this.gen++;
   }
 

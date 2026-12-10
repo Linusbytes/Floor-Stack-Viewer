@@ -15,6 +15,7 @@ import {
   defaultTint,
   emit,
   hash,
+  on,
   rebuildRisers,
   riserByKey,
   saveSettings,
@@ -37,6 +38,13 @@ import { currentTab, initTabs, onTabShown, showTab } from './sideTabs.ts';
 import { bindSnapshot, captureMarkup, snapshot } from './snapshot.ts';
 import { alignMat } from './state.ts';
 import { initLineWeights, lineWeightsKey } from './lineWeights.ts';
+import { autoAlign, snapAlign } from './align/auto.ts';
+import { bindPictures, localProjectNames, mergeLocal, restoreLocalAlign } from './local/project.ts';
+import { addDrawings, alignAdded, isDrawingFile } from './local/upload.ts';
+import { localLog } from './local/localsheets.ts';
+import { prefetchSheetFrame, snapSheetFrame } from './markup/snap.ts';
+import { apply, invert } from './affine.ts';
+import { compareId } from './state.ts';
 
 interface Local {
   base: string;
@@ -48,17 +56,23 @@ async function boot(): Promise<void> {
   const q = new URLSearchParams(location.search);
   const base = q.get('project') ?? './project/';
   S.base = base.endsWith('/') ? base : base + '/';
-  A.prefetchText(['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json']);
+  // ?local=<name>: a stack made only of drawings added in this browser (no project folder is read)
+  let localName = q.get('local');
+  if (!localName) A.prefetchText(['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json']);
 
-  const projText = await A.fetchText('project.json');
-  if (!projText) {
-    document.getElementById('status')!.textContent =
-      `No project found at ${S.base}project.json. Run build-tiles.bat (npm run tiles) first.`;
-    return;
-  }
-  const project = JSON.parse(projText) as Project;
+  const projText = localName ? null : await A.fetchText('project.json');
+  if (!projText && !localName) localName = (await localProjectNames())[0] ?? null;
+  const emptyProject = (name: string): Project => ({ name, dpi: 200, levels: [], sets: [], defaultSets: [], sheets: [] });
+  const project = projText ? (JSON.parse(projText) as Project) : emptyProject(localName ?? 'My drawings');
+  if (!projText) S.base = './no-project/'; // nothing is read from the server for a local stack
   S.project = project;
   S.levels = project.levels;
+  await mergeLocal(project); // drawings added in this browser, with the levels and sets they bring
+  if (!project.sheets.length) {
+    // nothing to show yet: offer to start from the user's own drawings
+    startScreen(projText ? '' : `No project found at ${base}project.json.`);
+    return;
+  }
 
   // settings: stored values on top of defaults, so new options and levels get sane values
   const def = defaultSettings(project);
@@ -102,6 +116,8 @@ async function boot(): Promise<void> {
     S.alignment = A.parseAlignment(null);
     toast('alignment.json could not be read; starting with no offsets');
   }
+  restoreLocalAlign(); // uploaded sheets keep their alignment with the file
+  A.loadAlignPrefs();
 
   const regText = await A.fetchText('register.csv');
   S.regBase = hash(regText ?? '');
@@ -123,6 +139,7 @@ async function boot(): Promise<void> {
   const canvas = document.getElementById('view') as HTMLCanvasElement;
   const renderer = new Renderer(canvas);
   A.bindRenderer(renderer);
+  bindPictures(renderer);
   document.title = `${project.name} – Floor Stack Viewer`;
   initUI();
   if (S.settings.view) S.view = { ...S.settings.view };
@@ -136,7 +153,7 @@ async function boot(): Promise<void> {
   initLineWeights(document.getElementById('side')); // Ctrl+5 hairlines, small toggle at the foot of the side bar
   renderer.request();
   if (stale) toast('The project files changed on disk, so they replaced older unsaved local edits.');
-  (window as any).fsv = { S, A, renderer, Notes, MK }; // for debugging from the console
+  (window as any).fsv = { S, A, renderer, Notes, MK, addDrawings, autoAlign, snapAlign, localLog }; // for debugging from the console
   // a link from the issue export: #issue=L5-ACMV-012
   const fromHash = () => {
     const m = /issue=([^&]+)/.exec(location.hash);
@@ -144,6 +161,13 @@ async function boot(): Promise<void> {
   };
   window.addEventListener('hashchange', fromHash);
   setTimeout(fromHash, 50);
+  // a stack just made from uploads: align it once, then drop the flag from the address
+  if (q.get('autoalign')) {
+    const u = new URL(location.href);
+    u.searchParams.delete('autoalign');
+    history.replaceState(null, '', u.href);
+    void alignAdded(S.project.sheets.filter((s) => s.local));
+  }
   // the search index (about 0.3 MB) is read once the plan is up and the browser is idle
   const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
   setTimeout(() => (ric ? ric(prefetchSearch, { timeout: 4000 }) : prefetchSearch()), 2500);
@@ -204,6 +228,101 @@ function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {
   void canvas;
 }
 
+/** Files dropped on the plan: comments for sheets already here (same file name), else new drawings. */
+function dropFiles(files: File[]): void {
+  const stem = (n: string) => n.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/(?:[ _-]*(?:comments?|flattened|markups?)|\s*\(\d+\))+$/i, '').toLowerCase();
+  const known = new Set(S.project.sheets.map((s) => stem(s.source)));
+  const comments = files.filter((x) => /\.(xfdf|json)$/i.test(x.name) || (/\.pdf$/i.test(x.name) && known.has(stem(x.name))));
+  const drawings = files.filter((x) => !comments.includes(x) && isDrawingFile(x));
+  if (comments.length) void importMarkups(comments);
+  if (drawings.length) void addDrawings(drawings, { asComments: (fs) => void importMarkups(fs) });
+}
+
+/** Alignment mode: the linework point of the sheet being aligned under the cursor (the next click lands on it). */
+function alignHover(free: boolean): void {
+  const id = S.alignSheet;
+  let next: typeof S.alignHover = null;
+  if (id && S.alignSnap && !free && S.cursor) {
+    prefetchSheetFrame(id);
+    const m = alignMat(id);
+    const k = Math.hypot(m[0], m[1]) || 1;
+    const s = snapSheetFrame(id, apply(invert(m), S.cursor), 12 / (S.view.zoom * k));
+    if (s) next = { p: apply(m, s.p), kind: s.kind };
+  }
+  const a = S.alignHover;
+  if ((a?.p[0] ?? NaN) !== (next?.p[0] ?? NaN) || (a?.p[1] ?? NaN) !== (next?.p[1] ?? NaN)) {
+    if (a || next) {
+      S.alignHover = next;
+      emit('render');
+    }
+  }
+}
+
+/** Keys of alignment mode: undo / redo, fine nudges, snap and auto-align. */
+function alignKey(e: KeyboardEvent, k: string, mod: boolean): boolean {
+  if (mod && !e.altKey) {
+    if (k === 'z' && !e.shiftKey) A.alignUndoStep();
+    else if (k === 'y' || (k === 'z' && e.shiftKey)) A.alignUndoStep(true);
+    else if (k === 'ArrowLeft') A.nudge(-0.1, 0);
+    else if (k === 'ArrowRight') A.nudge(0.1, 0);
+    else if (k === 'ArrowUp') A.nudge(0, -0.1);
+    else if (k === 'ArrowDown') A.nudge(0, 0.1);
+    else if (k === ',' || k === '<') A.nudgeRotScale(-0.001, 1);
+    else if (k === '.' || k === '>') A.nudgeRotScale(0.001, 1);
+    else return false;
+    return true;
+  }
+  if (e.altKey) return false;
+  if (k === 'q' && S.alignSheet) {
+    if (e.shiftKey) void autoAlign([S.alignSheet]);
+    else void snapAlign(S.alignSheet);
+    return true;
+  }
+  if (k === 'k') {
+    A.setAlignPref('alignColours', !S.alignColours);
+    return true;
+  }
+  if (k === 't' && S.alignSheet) {
+    // T: flip between the sheet and the one underneath (hold the comparison in the eye)
+    const other = compareId();
+    const sh = S.project.sheets.find((s) => s.id === other);
+    if (sh && other !== S.alignSheet) {
+      const was = S.alignSheet;
+      S.alignSheet = other;
+      S.alignCompare = was;
+      A.setFocus(S.levels.indexOf(sh.level), false);
+      A.pickAlignSheet();
+      emit('render', 'align', 'rail', 'status');
+    }
+    return true;
+  }
+  return false;
+}
+
+/** No drawings at all (no project folder, nothing added yet): start from the user's own files. */
+function startScreen(note: string): void {
+  S.settings = defaultSettings(S.project);
+  const status = document.getElementById('status')!;
+  status.textContent = `${note} Drop PDF drawings here, or click to choose them.`.trim();
+  const stage = document.getElementById('stage')!;
+  const go = (files?: File[]) => void addDrawings(files, { standalone: true });
+  stage.style.cursor = 'pointer';
+  stage.addEventListener('click', (e) => {
+    if (!(e.target as HTMLElement).closest('.imp-pop')) go();
+  });
+  stage.addEventListener('dragover', (e) => e.preventDefault());
+  stage.addEventListener('drop', (e) => {
+    e.preventDefault();
+    go([...(e.dataTransfer?.files ?? [])]);
+  });
+  on('toast', (msg: string) => {
+    const el = document.getElementById('toast')!;
+    el.textContent = msg;
+    el.classList.add('show');
+    setTimeout(() => el.classList.remove('show'), 3200);
+  });
+}
+
 function clearSearchIfShown(): boolean {
   return currentTab() === 'search' && document.body.dataset.side !== 'closed' ? clearSearch() : false;
 }
@@ -245,7 +364,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
 
   // ---- pointer: pan, pinch, select, add, drag
   const ptrs = new Map<number, { x: number; y: number }>();
-  let drag: null | { kind: 'pan' | 'marker' | 'box'; x0: number; y0: number; moved: boolean; key?: number; before?: string; off?: [number, number]; add?: boolean } = null;
+  let drag: null | { kind: 'pan' | 'marker' | 'box' | 'sheet'; x0: number; y0: number; moved: boolean; key?: number; before?: string; off?: [number, number]; add?: boolean } = null;
   let pinch: null | { d: number; cx: number; cy: number } = null;
   const pos = (e: PointerEvent) => {
     const r = canvas.getBoundingClientRect();
@@ -274,6 +393,8 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     if (S.mode === 'view' && !MK.tool && !MK.painter && e.button === 0 && (e.shiftKey || e.ctrlKey || e.metaKey)) {
       drag = { kind: 'box', x0: p.x, y0: p.y, moved: false, add: e.ctrlKey || e.metaKey };
     }
+    // alignment mode: Alt+drag (or a plain drag with "Drag moves sheet" on) moves the sheet itself; with Shift it turns it
+    if (S.mode === 'align' && e.button === 0 && (e.altKey || S.alignDrag)) drag = { kind: 'sheet', x0: p.x, y0: p.y, moved: false };
     if (S.mode === 'edit' && e.button === 0) {
       const hit = renderer.hit(p.x, p.y, 13, true);
       const r = hit ? riserByKey(hit.key) : undefined;
@@ -311,6 +432,17 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
       } else if (drag.kind === 'box') {
         Mk.boxPreview([drag.x0, drag.y0, p.x, p.y]);
         canvas.style.cursor = 'crosshair';
+      } else if (drag.kind === 'sheet') {
+        if (!drag.add) {
+          // first movement: the drag starts where the button went down
+          if (!A.sheetDragStart(renderer.toBuilding(drag.x0, drag.y0))) {
+            drag = null;
+            return;
+          }
+          drag.add = true;
+        }
+        A.sheetDragTo(renderer.toBuilding(p.x, p.y), e.shiftKey);
+        canvas.style.cursor = e.shiftKey ? 'alias' : 'move';
       } else {
         A.panBy(p.x - prev.x, p.y - prev.y);
         canvas.style.cursor = 'grabbing';
@@ -318,13 +450,14 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
       return;
     }
     // hover
+    if (S.mode === 'align') alignHover(e.ctrlKey || e.metaKey);
     const hit = S.mode === 'align' ? null : renderer.hit(p.x, p.y);
     const key = hit?.key ?? null;
     if (key !== S.hover) {
       S.hover = key;
       emit('render', 'riser');
     }
-    canvas.style.cursor = S.mode === 'align' ? 'crosshair' : key != null ? 'pointer' : S.mode === 'edit' ? 'copy' : 'grab';
+    canvas.style.cursor = S.mode === 'align' ? (e.altKey || S.alignDrag ? 'move' : 'crosshair') : key != null ? 'pointer' : S.mode === 'edit' ? 'copy' : 'grab';
   });
 
   const end = (e: PointerEvent) => {
@@ -353,12 +486,18 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
       A.commitMove(d.before!);
       return;
     }
+    if (d.kind === 'sheet' && d.moved) {
+      A.sheetDragEnd();
+      return;
+    }
     if (d.moved || e.button !== 0) return;
     if (Notes.planClick(p.x, p.y, e.shiftKey)) return; // drop a comment pin (C), or select one
     if (aidClick(renderer.toBuilding(p.x, p.y), e.shiftKey)) return; // Shift+click pins the crosshair
     // a plain click
     if (S.mode === 'align') {
-      A.setAlignPoint(renderer.toBuilding(p.x, p.y));
+      // on the linework point under the cursor (Ctrl: exactly where clicked)
+      alignHover(e.ctrlKey || e.metaKey);
+      A.setAlignPoint(S.alignHover?.p ?? renderer.toBuilding(p.x, p.y));
       return;
     }
     if (S.mode === 'edit') {
@@ -378,6 +517,10 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
   canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('pointerleave', () => {
     S.cursor = null;
+    if (S.alignHover) {
+      S.alignHover = null;
+      emit('render');
+    }
     if (S.hover != null) {
       S.hover = null;
       emit('render', 'riser');
@@ -393,7 +536,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     const files = [...(e.dataTransfer?.files ?? [])];
     const f = files[0];
     if (f && /\.(csv|xlsx|txt)$/i.test(f.name)) void A.importRegister(f);
-    else if (files.some((x) => /\.(pdf|xfdf|json)$/i.test(x.name))) void importMarkups(files.filter((x) => /\.(pdf|xfdf|json)$/i.test(x.name)));
+    else dropFiles(files);
   });
 
   // ---- keyboard
@@ -419,6 +562,16 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     if (mod && k === 'f') {
       showTab('search');
       openSearch();
+      e.preventDefault();
+      return;
+    }
+    if (mod && k === 'o' && !e.altKey) {
+      // Ctrl+O: add drawings (PDFs or pictures) from this computer
+      void addDrawings(undefined, { asComments: (fs) => void importMarkups(fs) });
+      e.preventDefault();
+      return;
+    }
+    if (S.mode === 'align' && alignKey(e, k, mod)) {
       e.preventDefault();
       return;
     }

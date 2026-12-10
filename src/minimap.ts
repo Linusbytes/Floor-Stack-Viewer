@@ -12,6 +12,7 @@ import {
   type Box, type LocatorSettings,
 } from './orientmath.ts';
 import { luminance } from './palette.ts';
+import { localPreview } from './local/localsheets.ts';
 import { S, alignMat, emit, isGhost, levelColour, on, riserByKey, saveSettings, sheetsAt } from './state.ts';
 import type { Pt, SheetInfo } from './types.ts';
 import { V } from './view3d.ts';
@@ -57,6 +58,12 @@ let fadeTimer = 0;
 const L = (): LocatorSettings => S.settings.locator;
 
 const previews = new Map<string, { img: HTMLImageElement; ok: boolean }>();
+/** A sheet's file was replaced or removed: its overview picture is read again. */
+export function forgetMinimapPreview(id: string): void {
+  previews.delete(id);
+  baseSig = topSig = '';
+  schedule();
+}
 function preview(sheet: SheetInfo): HTMLImageElement | null {
   let p = previews.get(sheet.id);
   if (!p) {
@@ -69,8 +76,9 @@ function preview(sheet: SheetInfo): HTMLImageElement | null {
       made.ok = true;
       schedule();
     };
-    // tiles/<id>/tiles_files -> tiles/<id>/preview.jpg
-    img.src = S.base + sheet.tiles.replace(/[^/]+\/?$/, 'preview.jpg');
+    // tiles/<id>/tiles_files -> tiles/<id>/preview.jpg (an uploaded drawing: made from its file)
+    if (sheet.local) void localPreview(sheet).then((u) => (img.src = u)).catch(() => {});
+    else img.src = S.base + sheet.tiles.replace(/[^/]+\/?$/, 'preview.jpg');
   }
   return p.ok ? p.img : null;
 }

@@ -77,6 +77,17 @@ function ensureIndex(): Promise<void> {
   return R.loading;
 }
 
+/** Sheets were added, replaced or removed: their text is read (again) for the next search. */
+export function resetSearchIndex(): void {
+  if (!R.deps) return;
+  const after = R.loading ?? Promise.resolve();
+  void after.catch(() => {}).then(() => {
+    R.index = null;
+    R.loading = null;
+    if (R.query) void ensureIndex();
+  });
+}
+
 /** Loads the text index in the background (idle time after start-up), so the first Ctrl+F answers at once. */
 export function prefetchSearch(): void {
   if (R.deps && !R.index && !R.loading) void ensureIndex();

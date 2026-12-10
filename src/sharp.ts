@@ -10,7 +10,7 @@
 import type { Mat } from './affine.ts';
 import { MEM_FLOOR, type GLSheets } from './glsheets.ts';
 import { thinLines } from './lineWeights.ts';
-import { pdfDoc } from './pdfdocs.ts';
+import { pdfDoc, sheetPdfUrl } from './pdfdocs.ts';
 import type { SheetInfo } from './types.ts';
 
 export interface SharpWant {
@@ -146,6 +146,14 @@ export class SharpPass {
     this.failed.clear();
   }
 
+  /** A sheet's file was replaced or removed: what was rendered of it is void. */
+  forget(sheetId: string): void {
+    for (const job of [...this.jobs.values()]) if (job.sheet.id === sheetId) this.drop(job);
+    this.queue = this.queue.filter((w) => w.sheet.id !== sheetId);
+    this.failed.delete(sheetId);
+    this.gl.dropPatch(sheetId);
+  }
+
   private drop(job: Job): void {
     job.cancelled = true;
     job.task?.cancel();
@@ -235,7 +243,7 @@ export class SharpPass {
   }
 
   private async render(job: Job, reg: Region): Promise<HTMLCanvasElement | null> {
-    const doc = await pdfDoc(this.base + job.sheet.pdf);
+    const doc = await pdfDoc(sheetPdfUrl(this.base, job.sheet));
     if (job.cancelled) return null;
     const page = await doc.getPage(job.sheet.page ?? 1);
     if (job.cancelled) return null;

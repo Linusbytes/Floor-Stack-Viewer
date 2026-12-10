@@ -59,7 +59,8 @@ function boxOf(vt: number[], corners: [number, number][]): [number, number, numb
 async function extract(base: string, sheet: SheetInfo, dpi: number): Promise<TextItem[]> {
   if (!sheet.pdf) return [];
   const l = await pdfjs();
-  const doc = await l.getDocument({ url: new URL(base + sheet.pdf, location.href).href, verbosity: 0 }).promise;
+  const url = /^(?:blob|data|https?):/i.test(sheet.pdf) ? sheet.pdf : new URL(base + sheet.pdf, location.href).href;
+  const doc = await l.getDocument({ url, verbosity: 0 }).promise;
   try {
     const page = await doc.getPage(sheet.page ?? 1);
     const vt = page.getViewport({ scale: dpi / 72 }).transform;
@@ -109,7 +110,7 @@ export async function loadIndex(base: string, sheets: SheetInfo[], dpi = 200, pr
   await Promise.all(
     sheets.map(async (sh) => {
       let items: TextItem[] | null = null;
-      try {
+      if (!sh.local) try {
         const res = await fetch(`${base}text/${sh.id}.json`, { cache: 'no-cache' });
         if (res.ok) {
           const t = await res.text();

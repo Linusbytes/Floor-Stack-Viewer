@@ -1,7 +1,8 @@
+import { isDropped, localTile, onLocalRefined } from './local/localsheets.ts';
 import type { SheetInfo } from './types.ts';
 
 interface Tile {
-  img: HTMLImageElement;
+  img: HTMLImageElement | ImageBitmap;
   ready: boolean;
   failed: boolean;
   pinned: boolean;
@@ -71,10 +72,27 @@ export class TileCache {
     this.baseUrl = baseUrl;
     this.onLoad = onLoad;
     this.limit = limit;
+    // a tile of an uploaded drawing first shown enlarged, now rendered from the file: the new picture replaces it
+    onLocalRefined((id, level, c, r) => {
+      const key = `${id}/${level}/${c}_${r}`;
+      const t = this.map.get(key);
+      const sheet = this.localSheets.get(id);
+      if (!t || !t.ready || !sheet) return;
+      localTile(sheet, level, c, r)
+        .then((bmp) => {
+          if (this.map.get(key) !== t) return bmp.close();
+          if (t.img instanceof ImageBitmap) t.img.close();
+          t.img = bmp;
+          this.gen++;
+          this.onLoad();
+        })
+        .catch(() => {});
+    });
   }
+  private localSheets = new Map<string, SheetInfo>();
 
   /** Returns the decoded image, or null while it is loading (the load is started). */
-  get(sheet: SheetInfo, level: number, c: number, r: number, pinned = false): HTMLImageElement | null {
+  get(sheet: SheetInfo, level: number, c: number, r: number, pinned = false): HTMLImageElement | ImageBitmap | null {
     const key = `${sheet.id}/${level}/${c}_${r}`;
     let t = this.map.get(key);
     if (t) {
@@ -83,6 +101,31 @@ export class TileCache {
       this.map.set(key, t);
       if (pinned) t.pinned = true;
       return t.ready ? t.img : null;
+    }
+    if (sheet.local) {
+      // an uploaded drawing: the tile is made from the file (local/localsheets.ts)
+      this.localSheets.set(sheet.id, sheet);
+      const lt: Tile = { img: null as unknown as ImageBitmap, ready: false, failed: false, pinned };
+      this.map.set(key, lt);
+      this.pending++;
+      localTile(sheet, level, c, r)
+        .then((bmp) => {
+          if (this.map.get(key) !== lt) return bmp.close();
+          lt.img = bmp;
+          lt.ready = true;
+          this.readyCount++;
+          this.gen++;
+          this.evict();
+          this.onLoad();
+        })
+        .catch((err) => {
+          if (isDropped(err) && this.map.get(key) === lt) {
+            this.map.delete(key); // asked for again if still on screen
+            this.onLoad();
+          } else lt.failed = true;
+        })
+        .finally(() => this.pending--);
+      return null;
     }
     const img = new Image();
     t = { img, ready: false, failed: false, pinned };
@@ -116,6 +159,18 @@ export class TileCache {
       if (t.pinned || !t.ready) continue;
       this.map.delete(key);
       this.readyCount--;
+      if (t.img instanceof ImageBitmap) t.img.close();
     }
+  }
+
+  /** Forgets every tile of a sheet (its file was replaced or removed). */
+  forgetSheet(id: string): void {
+    for (const [k, t] of [...this.map]) {
+      if (!k.startsWith(id + '/')) continue;
+      this.map.delete(k);
+      if (t.ready) this.readyCount--;
+      if (t.img instanceof ImageBitmap) t.img.close();
+    }
+    this.gen++;
   }
 }

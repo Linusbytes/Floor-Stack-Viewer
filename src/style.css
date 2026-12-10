@@ -437,3 +437,24 @@ body[data-tool]:not([data-tool='']) #stage::after { content: ''; position: absol
 .lw-btn kbd { font: inherit; }
 .lw-btn:hover { opacity: 0.9; border-color: var(--line); }
 .lw-btn.on { opacity: 1; color: #4dabf7; border-color: #4dabf7; }
+
+/* ---- adding drawings (local/upload.ts) and the alignment tools */
+.btn.add-dwg { font-weight: 700; padding: 4px 10px; }
+.imp-pop.up-dlg { min-width: 520px; max-width: min(760px, 94%); max-height: 82%; }
+.up-rows { display: flex; flex-direction: column; gap: 3px; max-height: 46vh; overflow: auto; padding-right: 2px; }
+.up-row { display: grid; grid-template-columns: 18px minmax(120px, 1fr) 76px 150px minmax(96px, auto); gap: 6px; align-items: center; }
+.up-row.off { opacity: 0.45; }
+.up-row.up-head { font-size: 11px; color: var(--dim); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.up-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.up-in { min-width: 0; width: 100%; padding: 3px 6px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+.up-in.bad { border-color: #e03131; }
+.up-rep { font-size: 12px; white-space: nowrap; }
+.up-opts { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 4px; }
+.up-dest { display: flex; gap: 6px; flex: 1; min-width: 0; }
+.up-dlg .dim { color: var(--dim); }
+.al-tog { display: flex; gap: 4px; margin: 4px 0; }
+.al-tog .btn { padding: 3px 8px; min-width: 30px; }
+.al-in { width: 84px; padding: 2px 4px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+.al-num td { white-space: nowrap; }
+.al-num .al-in + .al-in { margin-left: 4px; }
+table.dwg td:last-child { width: 28px; text-align: right; }
