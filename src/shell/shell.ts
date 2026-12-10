@@ -135,7 +135,11 @@ let queued = false;
 export function schedule(): void {
   if (queued) return;
   queued = true;
-  requestAnimationFrame(() => {
+  requestAnimationFrame(refreshNow);
+}
+/** The refresh itself (also callable directly, to time it from the console: fsv.refreshShell). */
+export function refreshNow(): void {
+  {
     queued = false;
     for (const t of tabs) {
       if (!t.shown) continue;
@@ -148,7 +152,7 @@ export function schedule(): void {
     else built.get(active)?.update();
     if (cur?.ctx) syncOverflow(); // only the contextual tabs change their content
     chromeUpdate();
-  });
+  }
 }
 
 function fileMenu(): MenuItem[] {
@@ -254,23 +258,36 @@ function buildStatusBar(host: HTMLElement, canvas: HTMLCanvasElement): void {
   const scale = el('span', { class: 'sscale', title: 'Drawing scale of the sheet in focus (Calibrate on the Comment tools changes it)' });
   const range: HTMLInputElement = el('input', { type: 'range', class: 'szoom', min: -564, max: 400, title: 'Zoom', 'aria-label': 'Zoom',
     oninput: () => zoomTo(2 ** (Number(range.value) / 100)), onchange: () => range.blur() });
+  // the zoom box: its options are fixed, only the text of the first one (the zoom now) changes while zooming
+  const zoomNow = el('option', { value: 'cur' }, pct());
+  const zoomBox: HTMLSelectElement = el('select', { class: 'rcombo', title: 'Zoom', 'aria-label': 'Zoom', style: 'width:68px',
+    onchange: () => {
+      const v = zoomBox.value;
+      zoomBox.value = 'cur';
+      zoomBox.blur();
+      if (v === 'fit') A.fitView();
+      else if (v !== 'cur') zoomTo(Number(v));
+    } }, zoomNow, el('option', { value: 'fit' }, 'Fit'), ...ZOOMS.map((z) => el('option', { value: String(z) }, `${z * 100}%`)));
   const c = collect(() => {
     live(() => {
       const sh = sheetAt(S.levels[S.focus], [0, 0]);
       const t = scaleText(sh?.id);
       if (scale.textContent !== t) scale.textContent = t;
+      const z = pct();
+      if (zoomNow.textContent !== z) zoomNow.textContent = z;
       const v = String(Math.round(Math.log2(S.view.zoom) * 100));
       if (document.activeElement !== range && range.value !== v) range.value = v;
     });
     return [
+      el('span', { id: 'st-size', class: 'scell', title: 'Size of the sheet in focus, on paper' }, ''),
+      el('span', { id: 'st-xy', class: 'scell xy', title: 'Cursor position on the sheet, from its top-left corner' }, ''),
       el('span', { class: 'snav' },
         mini('chevron-down', 'Level down', () => A.stepLevel(-1), { key: 'PgDn', fam: 'nav', disabled: () => S.focus <= 0 }),
         combo('Level', { options: () => S.levels.map((l, i) => [String(i), l] as [string, string]).reverse(), get: () => String(S.focus), set: (v) => A.setFocus(Number(v)), width: 64 }),
         mini('chevron-up', 'Level up', () => A.stepLevel(1), { key: 'PgUp', fam: 'nav', disabled: () => S.focus >= S.levels.length - 1 })),
       scale,
       el('span', { class: 'snav' },
-        combo('Zoom', { options: () => [['cur', pct()], ['fit', 'Fit'], ...ZOOMS.map((z) => [String(z), `${z * 100}%`] as [string, string])], get: () => 'cur',
-          set: (v) => (v === 'fit' ? A.fitView() : v !== 'cur' && zoomTo(Number(v))), width: 68 }),
+        zoomBox,
         mini('zoom-out', 'Zoom out', () => A.zoomAt(...centre(), 0.8), { key: '-', fam: 'nav' }),
         range,
         mini('zoom-in', 'Zoom in', () => A.zoomAt(...centre(), 1.25), { key: '+', fam: 'nav' })),
@@ -281,6 +298,21 @@ function buildStatusBar(host: HTMLElement, canvas: HTMLCanvasElement): void {
   chromeUpdate = () => { prev(); c.update(); };
 }
 
+/**
+ * No project and no drawings yet: only the title bar and one large drop target. The ribbon, rail and panes
+ * have nothing to act on, so they are left out until there is a stack (adding drawings reloads the page).
+ */
+export function initStartShell(note: string): void {
+  document.body.dataset.start = '1';
+  document.getElementById('titlebar')!.replaceChildren(
+    el('span', { class: 'mark', title: 'Floor Stack Viewer', html: icon('mark', 'brand') }),
+    el('span', { class: 'ttl' }, 'Floor Stack Viewer'));
+  document.getElementById('stage')!.append(
+    el('div', { class: 'start-hint' },
+      el('span', { html: icon('folder-open', 'nav') }),
+      el('b', null, 'Drop PDF drawings here, or click to choose them'),
+      note ? el('span', { class: 'dim' }, note) : null));
+}
 // A window too narrow for a tab: arrows at the ribbon's edges scroll it (the wheel stays the plan's).
 let scrollL: HTMLButtonElement | null = null;
 let scrollR: HTMLButtonElement | null = null;

@@ -291,3 +291,21 @@ body[data-resizing] { cursor: col-resize; user-select: none; }
 .rscroll.r { right: 0; border-left: 1px solid var(--border-hairline); }
 .rscroll:hover { background: var(--state-hover-bg); }
 .rscroll .ic { width: 14px; height: 14px; }
+
+/* ---- start screen: no project and no drawings yet ---- */
+body[data-start] #app { grid-template: 'title' 30px 'center' 1fr / 1fr; }
+body[data-start] #tabstrip, body[data-start] #ribbon-body, body[data-start] #rail, body[data-start] #side,
+body[data-start] #doctabs, body[data-start] #statusbar, body[data-start] #stage > :not(.start-hint):not(.imp-pop):not(#toast) { display: none; }
+body[data-start] #center { grid-template-rows: 1fr; }
+body[data-start] #stage { display: grid; place-items: center; background: var(--surface-ribbon); }
+.start-hint { display: grid; justify-items: center; gap: 8px; padding: 40px 56px; max-width: 520px; text-align: center; color: var(--text-primary); background: var(--surface-panel); border: 2px dashed var(--border-input); border-radius: 6px; }
+.start-hint .ic { width: 48px; height: 48px; }
+.start-hint b { font-size: 16px; font-weight: 600; }
+.start-hint .dim { color: var(--text-secondary, #666); font-size: 11px; }
+#stage:hover > .start-hint { border-color: var(--state-hover-border); background: var(--state-hover-bg); }
+
+/* ---- status bar cells: fixed width, so a changing number never moves its neighbours ---- */
+#statusbar .scell { flex: none; overflow: hidden; color: var(--text-secondary); font-variant-numeric: tabular-nums; contain: layout paint; }
+#statusbar #st-size { width: 104px; text-align: right; }
+#statusbar .scell.xy { width: 196px; }
+#status { overflow: hidden; text-overflow: ellipsis; contain: layout paint; }

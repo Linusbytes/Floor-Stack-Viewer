@@ -25,12 +25,6 @@ body[data-side='closed'] { --side-w: 0px; }
 body[data-side='closed'] #side { display: none; }
 
 /* top bar */
-#topbar { grid-area: top; display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
-#topbar .title { font-weight: 600; }
-#topbar .sub { margin-left: 8px; color: var(--dim); font-weight: 400; }
-#topbar .group { display: flex; align-items: center; gap: 4px; }
-#topbar .sets { gap: 12px; }
-#topbar .spacer { flex: 1; }
 
 .btn { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 4px 9px; cursor: pointer; }
 .btn:hover:not(:disabled) { border-color: var(--dim); }
@@ -300,10 +294,6 @@ body[data-placing] #stage::after { content: ''; position: absolute; inset: 0; bo
 #help p { margin-top: 10px; color: var(--dim); }
 
 /* ---------------------------------------------------------------- markup ribbon (markup/ribbon.ts) */
-#ribbon { grid-area: ribbon; display: flex; align-items: center; gap: 2px; padding: 0 8px; background: var(--panel2); border-bottom: 1px solid var(--line); overflow: hidden; white-space: nowrap; }
-#ribbon .rgrp { display: flex; align-items: center; gap: 1px; }
-#ribbon .rsep { width: 1px; height: 20px; margin: 0 5px; background: var(--line); flex: none; }
-#ribbon .rspacer { flex: 1; min-width: 6px; }
 .ib { display: inline-grid; grid-auto-flow: column; place-items: center; gap: 1px; height: 28px; min-width: 28px; padding: 0 4px; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
 .ib:hover:not(:disabled) { background: var(--panel); border-color: var(--line); }
 .ib.on { background: #1c3d5a; border-color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
@@ -316,27 +306,13 @@ body[data-placing] #stage::after { content: ''; position: absolute; inset: 0; bo
 .rmenu button:hover { background: var(--panel2); }
 .rmenu hr { margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
 /* properties bar: only while a tool is on or a markup is selected */
-.rprops { display: flex; align-items: center; gap: 4px; margin-left: 8px; padding-left: 8px; border-left: 1px solid var(--line); }
-.rprops[hidden] { display: none; }
-.rprops .pc { width: 26px; height: 22px; padding: 0 1px; background: none; border: 1px solid var(--line); border-radius: 3px; cursor: pointer; }
-.rprops .pr { width: 70px; }
-.rprops .ps { height: 24px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 3px; }
-.rprops .ps.narrow { width: 42px; }
-.rprops .pfill { display: inline-flex; gap: 1px; }
-.rprops .pop { display: inline-flex; align-items: center; gap: 3px; }
-.rprops .ppct { min-width: 30px; font-size: 11px; color: var(--muted, #9aa); font-variant-numeric: tabular-nums; }
-.rprops .plbl { display: inline-grid; place-items: center; }
-.rprops .plbl svg { width: 14px; height: 14px; }
 body[data-painter='1'] #view { cursor: copy !important; }
-.rprops .pgal { display: inline-flex; gap: 2px; padding: 0 4px; }
-.rprops .pm svg { display: block; }
 .psw { display: inline-grid; place-items: center; }
 .rmenu.rgal { min-width: 0; padding: 4px 6px 6px; }
 .rgal-h { padding: 4px 2px 2px; font-size: 11px; color: var(--muted, #9aa); }
 .rgal-row { display: flex; gap: 2px; }
 .rmenu.rgal .rgal-row button { display: grid; place-items: center; width: 28px; height: 26px; padding: 0; border-radius: 4px; }
 .rmenu.rgal .rgal-row button svg { width: 20px; height: 20px; }
-.rprops .pstamp { font-weight: 700; font-size: 12px; padding: 1px 6px; background: #fff; border-radius: 3px; }
 .pb { display: inline-grid; place-items: center; min-width: 24px; height: 24px; padding: 0 6px; font: inherit; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
 .pb:hover { border-color: var(--dim); }
 .pb.on { background: var(--accent); border-color: var(--accent); color: #0b1620; font-weight: 600; }

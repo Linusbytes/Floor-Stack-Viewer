@@ -1,6 +1,7 @@
 import * as A from './actions.ts';
 import { aidStatus } from './aids.ts';
 import { thinLines } from './lineWeights.ts';
+import { currentTab } from './sideTabs.ts';
 import { notesPanels, statusHint } from './notesUi.ts';
 import { updateRail as drawRail } from './rail.ts';
 import { FIELDS } from './register.ts';
@@ -411,11 +412,27 @@ function renderDrawings(): HTMLElement {
 }
 
 // ---------------------------------------------------------------- status
+// The bar shows only what is not already on a control: the level and the zoom have their own boxes at the
+// right, so they are not repeated as text. Sheet size and cursor position are in millimetres on the sheet,
+// as a PDF editor shows them. Each part is its own fixed-width cell and is written only when its text
+// changes, so a moving cursor changes one text node and nothing else is laid out again.
+const shown: Record<string, string> = {};
+function put(id: string, text: string): void {
+  if (shown[id] === text) return;
+  const e = document.getElementById(id);
+  if (!e) return;
+  shown[id] = text;
+  if (e.firstChild instanceof Text && !e.firstChild.nextSibling) e.firstChild.data = text;
+  else e.textContent = text;
+}
+
 export function updateStatus(): void {
-  const parts = [`${S.levels[S.focus]}`, `zoom ${pct(S.view.zoom)}`];
-  if (S.cursor) parts.push(`X ${fmt(S.cursor[0], 0)}  Y ${fmt(S.cursor[1], 0)}`);
-  parts.push(...aidStatus()); // crosshair, diff view, 3D view
-  if (thinLines()) parts.push('hairlines (Ctrl+5)');
+  const mm = 25.4 / (S.project.dpi || 200);
+  const sheet = sheetsAt(S.focus)[0];
+  put('st-size', sheet ? `${fmt(sheet.width * mm, 0)} × ${fmt(sheet.height * mm, 0)} mm` : '');
+  put('st-xy', S.cursor ? `X: ${fmt(S.cursor[0] * mm, 1)} mm   Y: ${fmt(S.cursor[1] * mm, 1)} mm` : '');
+  const parts = [...aidStatus()]; // crosshair, diff view, 3D view
+  if (thinLines()) parts.push('Hairlines');
   if (S.mode === 'edit') parts.push('EDIT: click to add · click a faded marker to continue it here · drag to move · I include · Del delete');
   if (S.mode === 'align') parts.push(S.alignBusy ? (S.alignBusy === 'snap' ? 'ALIGN: snapping…' : `ALIGN: auto-aligning ${S.alignBusy}`) : `ALIGN: click to set P${S.alignSlot + 1} · Alt+drag moves the sheet · Q snaps to linework`);
   else if (S.alignBusy && S.alignBusy !== 'snap') parts.push(`aligning ${S.alignBusy}`);
@@ -423,11 +440,17 @@ export function updateStatus(): void {
   if (note) parts.push(note);
   const tool = toolStatus(); // markup tool / selection
   if (tool) parts.push(tool);
-  $('status').textContent = parts.join('   ·   ');
+  put('status', parts.join('   ·   '));
 }
 
 // ---------------------------------------------------------------- assembly
+// The Layers pane is rebuilt whole on every change of state. While it is closed or another pane is showing
+// that work is skipped: opening it announces 'panels' again, and it is built then.
+let panelsBuilt = false;
 function renderPanels(): void {
+  document.body.dataset.mode = S.mode;
+  if (panelsBuilt && (document.body.dataset.side === 'closed' || currentTab() !== 'stack')) return;
+  panelsBuilt = true;
   const side = $('side-stack');
   const openState = new Map<string, boolean>();
   side.querySelectorAll('details').forEach((d) => openState.set(d.id, d.open));
