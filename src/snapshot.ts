@@ -18,7 +18,8 @@ export function bindSnapshot(r: Renderer): void {
   renderer = r;
 }
 
-type Kind = 'clip' | 'png' | 'pdf' | 'region';
+/** pngFloor / pdfFloor: the floor in view only, its ghost floors left out of the picture */
+type Kind = 'clip' | 'png' | 'pdf' | 'region' | 'pngFloor' | 'pdfFloor';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 function stampDate(d: Date): string {
@@ -162,6 +163,20 @@ const fileBase = () => `${S.project.name} ${S.levels[S.focus]} ${stampDate(new D
 export async function snapshot(kind: Kind, region: [number, number, number, number] | null = null): Promise<void> {
   if (kind === 'region') {
     pickRegion((r) => void snapshot('clip', r));
+    return;
+  }
+  if (kind === 'pngFloor' || kind === 'pdfFloor') {
+    // ghosts off for the capture only (the stamp then names just this floor and its sheets), then as before
+    if (busy) return;
+    const st = S.settings;
+    const was = st.ghostsOn;
+    st.ghostsOn = false;
+    try {
+      await snapshot(kind === 'pngFloor' ? 'png' : 'pdf', region);
+    } finally {
+      st.ghostsOn = was;
+      emit('render');
+    }
     return;
   }
   if (busy) return;

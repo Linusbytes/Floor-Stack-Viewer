@@ -56,6 +56,11 @@ export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Pro
     bySheet.get(m.sheet)!.push(m);
   }
   if (!bySheet.size) return toast('No markups to export');
+  // which sheets: the user picks (the floor in view is ticked); the rest are left out of this export
+  const chosen = await chooseExportSheets(kind, bySheet);
+  if (!chosen) return;
+  for (const id of [...bySheet.keys()]) if (!chosen.includes(id)) bySheet.delete(id);
+  if (!bySheet.size) return;
   toast(`Exporting ${bySheet.size} sheet${bySheet.size > 1 ? 's' : ''}…`);
   const [pdfio, xfdf] = await lib();
   const files: { name: string; data: BlobPart; mime: string }[] = [];
@@ -84,6 +89,51 @@ export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Pro
     console.error(err);
     toast(`Export failed: ${err?.message ?? err}`);
   }
+}
+
+const KIND_NAME = { pdf: 'Annotated PDF', xfdf: 'XFDF', flat: 'Flattened PDF' } as const;
+
+/** Lets the user choose the sheets to export (those with markups); the sheets of the floor in view start ticked. */
+function chooseExportSheets(kind: 'pdf' | 'xfdf' | 'flat', bySheet: Map<string, Markup[]>): Promise<string[] | null> {
+  const order = S.project.sheets.filter((s) => bySheet.has(s.id) && s.pdf);
+  if (!order.length) {
+    toast('No markups on sheets that have a PDF');
+    return Promise.resolve(null);
+  }
+  const here = sheetsOnFocus();
+  const anyHere = order.some((s) => here.includes(s.id));
+  const checks = order.map((s) => {
+    const n = bySheet.get(s.id)!.length;
+    const input = el('input', { type: 'checkbox', checked: anyHere ? here.includes(s.id) : false, value: s.id });
+    return el('label', { class: 'check' }, input, `${s.level} · ${s.id}`, el('span', { class: 'dim' }, ` ${n} markup${n > 1 ? 's' : ''}`));
+  });
+  const inputs = checks.map((c) => c.querySelector('input')!);
+  let go: HTMLButtonElement | null = null;
+  const sync = () => {
+    if (!go) return;
+    const n = inputs.filter((i) => i.checked).length;
+    go.disabled = !n;
+    go.textContent = n ? `Export ${n}` : 'Export';
+  };
+  const setAll = (fn: (id: string) => boolean) => () => {
+    for (const i of inputs) i.checked = fn(i.value);
+    sync();
+  };
+  const quick = el('div', { class: 'quick' },
+    el('button', { class: 'pb', onclick: setAll((id) => here.includes(id)), title: `The sheets of ${S.levels[S.focus]}` }, 'This floor'),
+    el('button', { class: 'pb', onclick: setAll(() => true) }, 'All'),
+    el('button', { class: 'pb', onclick: setAll(() => false) }, 'None'));
+  const list = el('div', { class: 'exp-list' }, ...checks);
+  return new Promise((resolve) => {
+    const box = popover(el('div', null, el('b', null, `Export ${KIND_NAME[kind]}`), el('div', { class: 'dim' }, 'Sheets to export (one file each)')), [quick, list], (ok) => {
+      if (!ok) return resolve(null);
+      const ids = inputs.filter((i) => i.checked).map((i) => i.value);
+      resolve(ids.length ? ids : null);
+    }, 'Export');
+    go = box.querySelector('button.on') as HTMLButtonElement;
+    for (const i of inputs) i.addEventListener('change', sync);
+    sync();
+  });
 }
 
 // ---------------------------------------------------------------- import
@@ -118,19 +168,23 @@ function chooseSheet(file: string): Promise<SheetInfo | null> {
 
 const sheetsOnFocus = () => S.project.sheets.filter((s) => s.level === S.levels[S.focus]).map((s) => s.id);
 
-function popover(head: HTMLElement, body: HTMLElement[], done: (ok: boolean) => void): HTMLElement {
+function popover(head: HTMLElement, body: HTMLElement[], done: (ok: boolean) => void, okLabel = 'Import'): HTMLElement {
   const box = el('div', { class: 'imp-pop', role: 'dialog' });
+  let over = false;
   const finish = (ok: boolean) => {
+    if (over) return;
+    over = true;
     box.remove();
     done(ok);
   };
+  const okBtn = el('button', { class: 'pb on', onclick: () => finish(true) }, okLabel);
   box.append(head, ...body, el('div', { class: 'buttons' },
-    el('button', { class: 'pb on', onclick: () => finish(true) }, 'Import'),
+    okBtn,
     el('button', { class: 'pb', onclick: () => finish(false) }, 'Cancel')));
   box.addEventListener('keydown', (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') finish(false);
-    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Enter' && !okBtn.disabled) finish(true);
   });
   document.getElementById('stage')!.append(box);
   (box.querySelector('button.on') as HTMLButtonElement)?.focus();

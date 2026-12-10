@@ -353,6 +353,9 @@ body[data-tool]:not([data-tool='']) #stage::after { content: ''; position: absol
 .snap-box { position: absolute; display: none; border: 2px dashed #1c7ed6; background: rgba(28, 126, 214, 0.08); }
 .imp-pop { position: absolute; z-index: 8; top: 12px; left: 50%; transform: translateX(-50%); min-width: 300px; max-width: 460px; max-height: 70%; overflow: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
 .imp-pop .buttons { justify-content: flex-end; margin-top: 4px; }
+.imp-pop .quick { display: flex; gap: 4px; }
+.imp-pop .exp-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
+.imp-pop .pb:disabled { opacity: 0.45; cursor: default; }
 
 /* side panel panes */
 #side { display: flex; flex-direction: column; overflow: hidden; }

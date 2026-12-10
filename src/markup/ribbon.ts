@@ -34,7 +34,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string,
 }
 
 export interface RibbonActions {
-  snapshot(kind: 'clip' | 'png' | 'pdf' | 'region'): void;
+  snapshot(kind: 'clip' | 'png' | 'pdf' | 'region' | 'pngFloor' | 'pdfFloor'): void;
   openTab(tab: 'stack' | 'comments' | 'issues' | 'search'): void;
   currentTab(): string;
   importFiles(): void;
@@ -145,6 +145,9 @@ export function initRibbon(h: HTMLElement, a: RibbonActions): void {
         ['Region to clipboard  (Shift+S)', () => actions.snapshot('region')],
         ['Save PNG', () => actions.snapshot('png')],
         ['Save PDF  (P)', () => actions.snapshot('pdf')],
+        null,
+        ['Save PNG – this floor only', () => actions.snapshot('pngFloor')],
+        ['Save PDF – this floor only', () => actions.snapshot('pdfFloor')],
       ]);
     } else actions.snapshot('clip');
   });
@@ -152,9 +155,9 @@ export function initRibbon(h: HTMLElement, a: RibbonActions): void {
   const exp = el('button', { class: 'ib split', html: ICONS.export + ICONS.caret, title: 'Export comments' });
   exp.addEventListener('click', () =>
     menu(exp, [
-      ['Annotated PDF per sheet', () => actions.exportMenu('pdf')],
-      ['XFDF per sheet', () => actions.exportMenu('xfdf')],
-      ['Flattened PDF (copy)', () => actions.exportMenu('flat')],
+      ['Annotated PDF – choose sheets…', () => actions.exportMenu('pdf')],
+      ['XFDF – choose sheets…', () => actions.exportMenu('xfdf')],
+      ['Flattened PDF (copy) – choose sheets…', () => actions.exportMenu('flat')],
       null,
       ['Save markups.json', () => actions.exportMenu('json')],
     ]),
