@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "@napi-rs/canvas": "^0.1.65",
+    "lucide-static": "^1.89.0",
     "pdfjs-dist": "^4.10.38",
     "sharp": "^0.35.6",
     "typescript": "^7.0.2",
