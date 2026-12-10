@@ -3,8 +3,8 @@
 // the ribbon buttons and Shift+C / Shift+I / Ctrl+F switch, and the choice is remembered.
 import { emit, store } from './state.ts';
 
-export type Tab = 'stack' | 'comments' | 'issues' | 'search';
-const TABS: Tab[] = ['stack', 'comments', 'issues', 'search'];
+export type Tab = 'stack' | 'comments' | 'issues' | 'search' | 'props';
+const TABS: Tab[] = ['stack', 'comments', 'issues', 'search', 'props'];
 let current: Tab = 'stack';
 const renderers: Partial<Record<Tab, () => void>> = {};
 

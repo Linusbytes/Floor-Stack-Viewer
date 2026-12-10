@@ -97,7 +97,6 @@ html, body { background: var(--surface-chrome); }
     'title title title' 30px
     'tabs tabs tabs' 25px
     'ribbon ribbon ribbon' var(--ribbon-h)
-    'mk mk mk' 36px
     'rail center side' 1fr
     / 80px 1fr var(--side-w, 320px);
 }
@@ -105,7 +104,6 @@ body[data-ribbon='collapsed'] { --ribbon-h: 0px; }
 #titlebar { grid-area: title; }
 #tabstrip { grid-area: tabs; }
 #ribbon-body { grid-area: ribbon; }
-#ribbon { grid-area: mk; }
 #center { grid-area: center; display: grid; grid-template-rows: 28px 1fr 24px; min-width: 0; min-height: 0; }
 #stage { grid-area: auto; }
 
@@ -230,3 +228,44 @@ summary { background: var(--surface-ribbon); border-bottom: 1px solid var(--bord
 #minimap[data-anchor='br'], #minimap[data-anchor='b'], #minimap[data-anchor='bl'] { bottom: 10px; }
 #stage:has(#scalebar:not([hidden])) #minimap[data-anchor='bl'] { bottom: 36px; }
 #toast { bottom: 20px; }
+
+/* ---------------------------------------------------------------- contextual tabs, Format and Arrange controls */
+.rctx { position: relative; display: inline-flex; align-items: stretch; margin-left: 6px; }
+.rctx:not(:has(.rtab:not([hidden]))) { display: none; }
+.rctxh { position: absolute; left: 0; right: 0; bottom: 100%; height: 30px; padding-top: 7px; font-size: 11px; text-align: center; white-space: nowrap; overflow: hidden; background: var(--surface-context); border-top: 2px solid var(--state-hover-border); pointer-events: none; }
+#tabstrip { position: relative; z-index: 2; }
+.rfmt { display: contents; }
+.rgal { display: grid; grid-template-columns: repeat(6, 26px); grid-auto-rows: 34px; align-content: center; height: 72px; padding: 0 2px; background: var(--surface-panel); border: 1px solid var(--border-hairline); }
+.rb.mini.gal { width: 26px; height: 32px; }
+.rgrid3 { display: grid; grid-template-columns: repeat(3, 24px); grid-auto-rows: 24px; }
+.rgrid2 { display: grid; grid-template-columns: auto auto; column-gap: 6px; grid-auto-rows: 24px; align-items: center; }
+.rgrid2 .rb { grid-column: 1 / -1; justify-self: start; }
+.rfield { display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 4px; }
+.rfield .lb { min-width: 36px; }
+.rfield.num .lb { min-width: 12px; }
+.rfield .rcombo { min-width: 84px; }
+.rnum { width: 86px; height: 20px; padding: 0 3px; font: inherit; font-variant-numeric: tabular-nums; color: var(--text-primary); background: var(--surface-panel); border: 1px solid var(--border-input); }
+.rnum:disabled { color: var(--text-caption); background: var(--surface-ribbon); }
+.csq, .csw, .psq { background: var(--c, transparent); }
+.csq { width: 30px; height: 30px; margin: 1px; border: 1px solid var(--border-input); }
+.csq.outline { background: var(--surface-panel); box-shadow: inset 0 0 0 5px var(--c); }
+.csq.none, .csq.outline.none { background: linear-gradient(to top right, transparent 46%, #e53935 47% 53%, transparent 54%), var(--surface-panel); box-shadow: none; }
+.cpal { padding: 6px; min-width: 0; }
+.cgrid { display: grid; grid-template-columns: repeat(8, 20px); gap: 2px; margin-bottom: 4px; }
+.csw { width: 20px; height: 20px; padding: 0; border: 1px solid var(--border-input); cursor: pointer; }
+.csw:hover, .csw.on { outline: 2px solid var(--state-hover-border); outline-offset: 0; }
+.smenu .cline { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0 4px; cursor: pointer; border: 1px solid transparent; }
+.smenu .cline:hover { background: var(--state-hover-bg); border-color: var(--state-hover-border); }
+.smenu .cline .csq { width: 18px; height: 18px; margin: 0; }
+.cnative { width: 18px; height: 18px; padding: 0; border: 0; background: none; }
+
+/* ---------------------------------------------------------------- properties pane */
+#side-props { padding: 0 0 8px; }
+#side-props > .hint { padding: 10px 12px; }
+.pp-head { display: flex; align-items: center; gap: 6px; padding: 8px 12px; font-size: 13px; }
+.pp-head .ti svg { display: block; }
+.pp-foot { padding: 8px 12px 0; }
+.field1 input, .field1 select, #side-props textarea { width: 100%; padding: 2px 4px; font: inherit; color: var(--text-primary); background: var(--surface-panel); border: 1px solid var(--border-input); }
+#side-props textarea { margin-top: 6px; resize: vertical; }
+.psq { display: inline-block; width: 12px; height: 12px; vertical-align: -2px; border: 1px solid var(--border-input); }
+body[data-tab='props'] { --side-w: 320px; }

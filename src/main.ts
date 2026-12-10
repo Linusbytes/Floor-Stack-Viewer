@@ -30,7 +30,6 @@ import { initComments, renderComments } from './markup/commentsUi.ts';
 import { bbox } from './markup/model.ts';
 import { exportMarkups, importMarkups } from './markup/io.ts';
 import { bindNav, gotoBox, gotoMarkup } from './markup/nav.ts';
-import { initRibbon, refresh as refreshRibbon } from './markup/ribbon.ts';
 import { MK, byId, loadMarkups, onMarkups, selectedMarkups } from './markup/store.ts';
 import * as Mk from './markup/tools.ts';
 import { clearSearch, initSearch, openSearch, prefetchSearch, refreshSearch } from './search/searchUi.ts';
@@ -47,6 +46,8 @@ import { apply, invert } from './affine.ts';
 import { compareId } from './state.ts';
 import { applySavedTheme, initShell } from './shell/shell.ts';
 import { registerTabs } from './shell/tabs.ts';
+import { registerMarkupTabs } from './shell/markupTabs.ts';
+import { initProps, renderProps } from './shell/propsPane.ts';
 
 interface Local {
   base: string;
@@ -153,7 +154,6 @@ async function boot(): Promise<void> {
   initOrient(canvas); // floor badge and colour legend, locator, scale bar
   initMarkupUi(renderer, canvas); // markup tools, comment list, issues, search, snapshot
   initLineWeights(null); // Ctrl+5 hairlines (the toggle is on the View tab)
-  registerTabs();
   initShell(canvas); // title bar, ribbon, sheet-set tabs, status bar
   renderer.request();
   if (stale) toast('The project files changed on disk, so they replaced older unsaved local edits.');
@@ -210,23 +210,18 @@ function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {
   });
   onTabShown('comments', renderComments);
   onTabShown('issues', renderIssues);
-  initRibbon(document.getElementById('ribbon')!, {
-    snapshot: (k) => void snapshot(k),
-    openTab: (t) => {
-      showTab(t, true);
-      if (t === 'search') openSearch();
-    },
-    currentTab: () => (document.body.dataset.side === 'closed' ? '' : currentTab()),
-    importFiles: () => void importMarkups(),
-    exportMenu: (k) => void exportMarkups(k),
+  initProps(document.getElementById('side-props')!);
+  onTabShown('props', renderProps);
+  registerTabs();
+  registerMarkupTabs({
     makeIssue: () => {
       const m = selectedMarkups()[0];
       if (m) openIssue(m);
     },
+    properties: () => showTab('props'),
   });
   onMarkups(() => {
     refreshSearch();
-    refreshRibbon();
   });
   if (document.body.dataset.side !== 'closed') showTab(currentTab());
   void canvas;

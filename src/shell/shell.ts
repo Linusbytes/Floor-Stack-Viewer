@@ -185,7 +185,13 @@ function buildTabStrip(host: HTMLElement): void {
     const b = el('button', { type: 'button', class: 'rtab' + (t.ctx ? ' ctx' : ''), role: 'tab', 'data-id': t.id, 'data-ctx': t.ctx, hidden: !!t.shown && !t.shown(), title: t.ctx ? `${t.ctx}: ${t.label}` : null,
       onclick: () => showRibbonTab(t.id, true), ondblclick: () => setCollapsed(!collapsed) }, t.label);
     tabBtns.set(t.id, b);
-    kids.push(b);
+    if (!t.ctx) kids.push(b);
+    else {
+      // a contextual set: its tabs sit under one tinted header that reaches up into the title bar
+      let set = kids.find((k) => (k as HTMLElement).dataset?.set === t.ctx) as HTMLElement | undefined;
+      if (!set) kids.push((set = el('span', { class: 'rctx', 'data-set': t.ctx }, el('span', { class: 'rctxh' }, t.ctx))));
+      set.append(b);
+    }
   }
   const c = collect(() => [
     el('span', { class: 'grow' }),

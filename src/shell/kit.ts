@@ -65,6 +65,12 @@ export function menu(anchor: HTMLElement, items: MenuItem[], cls = ''): HTMLElem
         it.key ? el('span', { class: 'mk' }, it.key) : null));
     }
   }
+  return popup(anchor, m);
+}
+
+/** Shows any panel as a drop-down under an anchor. Esc or a click outside closes it. */
+export function popup<T extends HTMLElement>(anchor: HTMLElement, m: T): T {
+  closeMenu();
   document.body.append(m);
   const r = anchor.getBoundingClientRect();
   m.style.left = `${Math.max(2, Math.min(r.left, window.innerWidth - m.offsetWidth - 4))}px`;
