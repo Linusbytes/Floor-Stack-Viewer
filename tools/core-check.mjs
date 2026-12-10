@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const url = process.argv[2] ?? 'http://127.0.0.1:5173/';
 const outDir = process.argv[3] ?? join(tmpdir(), 'fsv-core-check');
@@ -146,10 +147,21 @@ const pageCheck = async () => {
 
   // 8 performance
   const p = {};
-  await sleep(2000);
+  // tiles asked for by the checks above may still be arriving: wait until a full second passes with no frame
+  for (let i = 0, last = -1; i < 20 && last !== renderer.frames; i++) { last = renderer.frames; await sleep(1000); }
   const f0 = renderer.frames;
+  // who asks for a redraw while nothing is happening (reported only when something does)
+  const asked = {};
+  const request = renderer.request;
+  renderer.request = function (...a) {
+    const k = (new Error().stack ?? '').split('\n').slice(2, 5).map((l) => l.trim().replace(/https?:\/\/[^/]+/, '').replace(/\?[^:)]*/, '')).join(' < ');
+    asked[k] = (asked[k] ?? 0) + 1;
+    return request.apply(this, a);
+  };
   await sleep(1000);
+  renderer.request = request;
   p.idleFrames = renderer.frames - f0;
+  if (p.idleFrames) p.idleBy = asked;
   document.querySelector('#tabstrip .rtab[data-id=stack]')?.click(); // the ghost opacity slider is on the Stack tab
   await raf();
   const slider = document.querySelector('[data-ghost-opacity], #p-display input[type=range]');
@@ -228,6 +240,13 @@ try {
   const res = await send('Runtime.evaluate', { expression: `(${pageCheck})()`, awaitPromise: true, returnByValue: true });
   const out = res.result?.result?.value ?? { fatal: JSON.stringify(res.result?.exceptionDetails ?? res) };
   if (extra) { await send('Runtime.evaluate', { expression: extra, awaitPromise: true }); await sleep(800); }
+  // optional: a scenario module driven with real mouse and key input (FSV_SCENARIO=path.mjs)
+  if (process.env.FSV_SCENARIO) {
+    const js = async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result?.result?.value;
+    const shot = async (name) => writeFileSync(join(outDir, name), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    out.scenario = await (await import(pathToFileURL(process.env.FSV_SCENARIO).href)).default({ send, js, sleep, shot });
+    console.log('scenario', JSON.stringify(out.scenario, null, 1));
+  }
   const shot = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(join(outDir, 'screenshot.png'), Buffer.from(shot.result.data, 'base64'));
   out.errors = errors;
