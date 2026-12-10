@@ -553,6 +553,15 @@ export function initMinimap(canvas: HTMLCanvasElement): void {
   sh = stage.clientHeight;
   // 'render' fires on every pan, zoom, level and selection change; one signature check per frame decides if anything is redrawn
   on('render', schedule);
+  // A GPU reset wipes canvases (2D canvases live on the GPU too): repaint from scratch when one is back,
+  // and when the tab is shown again (the browser may have dropped its GPU memory while hidden).
+  const repaint = () => {
+    baseSig = '';
+    topSig = '';
+    schedule();
+  };
+  for (const c of [cv, base]) c.addEventListener('contextrestored', repaint);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && repaint());
   on('rail', schedule);
   on('panels', schedule);
   on('status', schedule);

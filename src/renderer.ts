@@ -124,6 +124,10 @@ export class Renderer {
       this.sharp?.reset();
       this.request();
     });
+    // A GPU reset also wipes this (GPU-backed, opaque) canvas, which then shows black until it is drawn again:
+    // redraw as soon as it is back, and whenever the tab is shown again.
+    canvas.addEventListener('contextrestored', () => this.request());
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && this.request());
     const ro = new ResizeObserver((entries) => {
       // the exact device pixels the canvas covers: rounding CSS px x devicePixelRatio can miss by one at
       // 125 % / 150 % display scaling, and the browser then stretches the whole picture (soft everywhere)
@@ -187,9 +191,9 @@ export class Renderer {
       for (;;) {
         this.frames++;
         this.draw();
-        if (this.gl ? this.complete : ![...this.layers.values()].some((L) => L.used === this.frames && !L.complete)) return true;
+        if (this.gl?.ok ? this.complete : ![...this.layers.values()].some((L) => L.used === this.frames && !L.complete)) return true;
         if (performance.now() - t0 > ms) return false;
-        const src = this.gl ?? this.cache;
+        const src = this.gl?.ok ? this.gl : this.cache;
         const gen = src.gen;
         do await new Promise((r) => setTimeout(r, 60));
         while (src.pending > 0 && performance.now() - t0 <= ms);
@@ -303,7 +307,7 @@ export class Renderer {
       return;
     }
 
-    if (this.gl?.ok) {
+    if (this.gl?.alive()) {
       this.drawGL();
     } else if (S.mode === 'align') {
       const active = sheetById(S.alignSheet);

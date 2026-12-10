@@ -65,6 +65,10 @@ interface Tile {
 const STALE_FRAMES = 45;
 /** Lowest memScale: below this the sharp pass gives up on a sheet whose patch still does not fit. */
 export const MEM_FLOOR = 0.2;
+/** GPU memory of one tile texture (512 x 512 RGBA + mipmaps), MB */
+const TILE_MB = 1.4;
+/** most GPU memory the tiles may hold, MB (before memScale) */
+const TILE_BUDGET_MB = 420;
 
 const VS = `
 attribute vec2 aPos;
@@ -155,12 +159,18 @@ export class GLSheets {
     this.onLoad = onLoad;
     this.canvas = document.createElement('canvas');
     this.canvas.addEventListener('webglcontextlost', (e) => {
+      // The GPU dropped the context (out of memory, driver reset). Ask for it back, draw with the 2D path
+      // meanwhile (at once: a lost context's picture is black), and keep less on the GPU from now on.
       e.preventDefault();
       this.ok = false;
       this.forget();
+      this.memScale = Math.max(MEM_FLOOR, this.memScale * 0.6);
+      console.warn(`WebGL compositor: context lost; drawing without it until it is back, then keeping less in GPU memory (x${this.memScale.toFixed(2)})`);
+      this.onLoad();
     });
     this.canvas.addEventListener('webglcontextrestored', () => {
       this.init();
+      this.gen++;
       this.onLoad();
     });
     this.init();
@@ -214,6 +224,19 @@ export class GLSheets {
     gl.disable(gl.DEPTH_TEST);
     this.maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.ok = true;
+  }
+
+  /**
+   * Usable for this frame. The context can be lost before the 'webglcontextlost' event arrives; a frame drawn
+   * then would copy a black picture onto the plan, so the renderer asks this, not `ok`.
+   */
+  alive(): boolean {
+    if (!this.ok || !this.gl) return false;
+    if (this.gl.isContextLost()) {
+      this.ok = false;
+      return false;
+    }
+    return true;
   }
 
   private forget(): void {
@@ -341,7 +364,11 @@ export class GLSheets {
   }
 
   private evict(): void {
-    const full = Math.max(260, Math.min(900, Math.round(this.usedThisFrame * 2.5)));
+    // A tile on the GPU is ~1.4 MB (512 px RGBA with its mipmaps). Up to 2.5x what is on screen is kept (the
+    // neighbouring floors and zooms switch without a reload), within TILE_BUDGET_MB: integrated GPUs share a
+    // few hundred MB and drop the whole context (a black plan) when pushed further.
+    const cap = Math.round(TILE_BUDGET_MB / TILE_MB);
+    const full = Math.max(Math.min(260, cap), Math.min(cap, Math.round(this.usedThisFrame * 2.5)), this.usedThisFrame + 8);
     // memScale is 1 unless the GPU has refused memory; tiles on screen this frame are never evicted
     const budget = this.memScale < 1 ? Math.max(this.usedThisFrame + 8, Math.round(full * this.memScale)) : full;
     if (this.onGpu <= budget) return;
