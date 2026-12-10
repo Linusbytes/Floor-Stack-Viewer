@@ -1,3 +1,4 @@
+import { canvasBox } from './canvasBox.ts';
 import './style.css';
 import './search/search.css';
 import * as A from './actions.ts';
@@ -44,7 +45,7 @@ import { localLog } from './local/localsheets.ts';
 import { prefetchSheetFrame, snapSheetFrame } from './markup/snap.ts';
 import { apply, invert } from './affine.ts';
 import { compareId } from './state.ts';
-import { applySavedTheme, initShell } from './shell/shell.ts';
+import { applySavedTheme, initShell, initStartShell, refreshNow, showRibbonTab } from './shell/shell.ts';
 import { registerTabs } from './shell/tabs.ts';
 import { registerMarkupTabs } from './shell/markupTabs.ts';
 import { initProps, renderProps } from './shell/propsPane.ts';
@@ -158,7 +159,7 @@ async function boot(): Promise<void> {
   initShell(canvas); // title bar, ribbon, sheet-set tabs, status bar
   renderer.request();
   if (stale) toast('The project files changed on disk, so they replaced older unsaved local edits.');
-  (window as any).fsv = { S, A, renderer, Notes, MK, addDrawings, autoAlign, snapAlign, localLog }; // for debugging from the console
+  (window as any).fsv = { S, A, renderer, Notes, MK, addDrawings, autoAlign, snapAlign, localLog, refreshShell: refreshNow, showRibbonTab }; // for debugging from the console
   // a link from the issue export: #issue=L5-ACMV-012
   const fromHash = () => {
     const m = /issue=([^&]+)/.exec(location.hash);
@@ -303,8 +304,7 @@ function alignKey(e: KeyboardEvent, k: string, mod: boolean): boolean {
 /** No drawings at all (no project folder, nothing added yet): start from the user's own files. */
 function startScreen(note: string): void {
   S.settings = defaultSettings(S.project);
-  const status = document.getElementById('status')!;
-  status.textContent = `${note} Drop PDF drawings here, or click to choose them.`.trim();
+  initStartShell(note); // title bar and a drop target; there is nothing yet for the ribbon to act on
   const stage = document.getElementById('stage')!;
   const go = (files?: File[]) => void addDrawings(files, { standalone: true });
   stage.style.cursor = 'pointer';
@@ -368,7 +368,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
   let drag: null | { kind: 'pan' | 'marker' | 'box' | 'sheet'; x0: number; y0: number; moved: boolean; key?: number; before?: string; off?: [number, number]; add?: boolean } = null;
   let pinch: null | { d: number; cx: number; cy: number } = null;
   const pos = (e: PointerEvent) => {
-    const r = canvas.getBoundingClientRect();
+    const r = canvasBox(canvas);
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
 

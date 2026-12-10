@@ -1,4 +1,5 @@
 // Side panels, hover tooltip and pointer handling for bookmarks and comments (model: notes.ts).
+import { canvasBox } from './canvasBox.ts';
 import { windowLabel } from './depth.ts';
 import * as Notes from './notes.ts';
 import { N, type Bookmark, type Comment } from './notes.ts';
@@ -256,7 +257,7 @@ export function initNotes(view: Notes.ViewPort, canvas: HTMLCanvasElement): void
 
   // registered after the main pointer handlers, so the cursor set here wins
   canvas.addEventListener('pointermove', (e) => {
-    const r = canvas.getBoundingClientRect();
+    const r = canvasBox(canvas);
     const id = e.buttons === 0 && S.mode !== 'align' ? Notes.hitPin(e.clientX - r.left, e.clientY - r.top) : null;
     if (id !== N.hover) {
       N.hover = id;

@@ -1,5 +1,6 @@
 // Spyglass lens (L) and swipe curtain (S): show another level alone and as drawn
 // inside a circle at the cursor or to the right of a draggable divider.
+import { canvasBox } from './canvasBox.ts';
 import type { Clip } from './glsheets.ts';
 import { S, emit, levelTint, saveSettings, toast, type Settings } from './state.ts';
 import type { Pt } from './types.ts';
@@ -155,7 +156,7 @@ export function lensStatus(): string | null {
 
 export function initLens(canvas: HTMLCanvasElement, request: () => void): void {
   const pos = (e: MouseEvent): Pt => {
-    const r = canvas.getBoundingClientRect();
+    const r = canvasBox(canvas);
     return [e.clientX - r.left, e.clientY - r.top];
   };
   const onDivider = (p: Pt) => lensMode() === 'swipe' && Math.abs(p[0] - S.settings.swipe * canvas.clientWidth) < 8;

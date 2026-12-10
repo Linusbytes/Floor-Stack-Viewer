@@ -2,6 +2,7 @@
 // the 3D exploded view (V). Toolbar buttons, the legend / 3D controls shown
 // over the plan, keys and the status-bar text live here; the drawing is in
 // crosshair.ts, diff.ts and view3d.ts.
+import { canvasBox } from './canvasBox.ts';
 import { X, crosshairStatus, escapeCrosshair, pinCrosshair, toggleCrosshair, unpinCrosshair } from './crosshair.ts';
 import { DIFF_FOCUS, DIFF_OTHER, diffActive, diffOther, setDiffDir, setDiffWith, toggleDiff } from './diff.ts';
 import { lensStatus, toggleLens } from './lens.ts';
@@ -172,7 +173,7 @@ export function initAids(canvas: HTMLCanvasElement, request: () => void): void {
 
   // an unpinned crosshair follows the cursor
   canvas.addEventListener('pointermove', (e) => {
-    const r = canvas.getBoundingClientRect();
+    const r = canvasBox(canvas);
     X.cursor = [e.clientX - r.left, e.clientY - r.top];
     if (S.settings.crosshair && !X.pin && !V.on) request();
   });
