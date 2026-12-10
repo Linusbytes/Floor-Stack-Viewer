@@ -124,8 +124,20 @@ export class Renderer {
       this.sharp?.reset();
       this.request();
     });
-    new ResizeObserver(() => this.request()).observe(canvas);
+    const ro = new ResizeObserver((entries) => {
+      // the exact device pixels the canvas covers: rounding CSS px x devicePixelRatio can miss by one at
+      // 125 % / 150 % display scaling, and the browser then stretches the whole picture (soft everywhere)
+      const box = entries[entries.length - 1]?.devicePixelContentBoxSize?.[0];
+      this.devBox = box ? { w: box.inlineSize, h: box.blockSize, dpr: window.devicePixelRatio || 1 } : null;
+      this.request();
+    });
+    try {
+      ro.observe(canvas, { box: 'device-pixel-content-box' });
+    } catch {
+      ro.observe(canvas);
+    }
   }
+  private devBox: { w: number; h: number; dpr: number } | null = null;
 
   request(): void {
     if (!this.raf) {
@@ -199,10 +211,15 @@ export class Renderer {
         this.boost = 1;
         await settle(1500);
       }
-      if (thinLines() && this.sharp) {
-        // line weights off: the tiles carry the PDF's line weights, so the capture is drawn from the PDFs
+      if (this.sharp && this.gl?.ok) {
+        // the capture is drawn from the PDFs at its own resolution: the focus floor always (crisp like the
+        // screen), every floor with line weights off (the tiles carry the PDF's line weights)
         const t0 = performance.now();
-        const list: SharpWant[] = this.drawn.filter((d) => d.alpha > 0.03).slice(0, 8);
+        const thin = thinLines();
+        const list: SharpWant[] = this.drawn
+          .filter((d) => d.alpha > 0.03 && (thin || d.alpha >= 0.5))
+          .slice(0, 8)
+          .map((d) => ({ sheet: d.sheet, m: d.m, always: true }));
         const W = this.canvas.width, H = this.canvas.height;
         this.sharp.want(list, W, H, { margin: 0, maxPx: W * H * 1.05, hair: this.boost });
         while (this.sharp.busy > 0 && performance.now() - t0 < timeoutMs) await new Promise((r) => setTimeout(r, 80));
@@ -253,8 +270,11 @@ export class Renderer {
 
   private resize(): void {
     this.dpr = (window.devicePixelRatio || 1) * this.boost;
-    const w = Math.max(1, Math.round(this.width * this.dpr));
-    const h = Math.max(1, Math.round(this.height * this.dpr));
+    // used only when it agrees with CSS px x devicePixelRatio to within a pixel (some browsers / emulation report it in CSS px)
+    const b = this.devBox;
+    const exact = this.boost === 1 && b && b.dpr === this.dpr && Math.abs(b.w - this.width * this.dpr) <= 1.5 && Math.abs(b.h - this.height * this.dpr) <= 1.5 ? b : null;
+    const w = exact ? Math.max(1, exact.w) : Math.max(1, Math.round(this.width * this.dpr));
+    const h = exact ? Math.max(1, exact.h) : Math.max(1, Math.round(this.height * this.dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -263,7 +283,9 @@ export class Renderer {
 
   private viewMat(): Mat {
     const z = S.view.zoom * this.dpr;
-    return [z, 0, 0, z, S.view.x * this.dpr, S.view.y * this.dpr];
+    // whole device px: a pan then moves the picture by whole pixels, so a sharp patch made on the pixel grid
+    // stays on it (and stays crisp) instead of being resampled half a pixel off
+    return [z, 0, 0, z, Math.round(S.view.x * this.dpr), Math.round(S.view.y * this.dpr)];
   }
 
   private draw(): void {
@@ -404,8 +426,10 @@ export class Renderer {
 
   private sharpen(): void {
     if (!this.sharp || !this.gl?.ok || this.hold || S.anim || view3dOn() || this.boost !== 1) return;
-    const list: SharpWant[] = this.drawn.filter((d) => d.alpha > 0.03).slice(0, 6);
-    if (!thinLines() && !list.some((w) => Math.hypot(w.m[0], w.m[1]) > SHARP_FROM)) {
+    // the focus floor (drawn at half strength or more) is re-rendered from its PDF at every zoom, as a vector
+    // viewer does; fainter ghost floors only beyond the tiles' resolution
+    const list: SharpWant[] = this.drawn.filter((d) => d.alpha > 0.03).slice(0, 6).map((d) => ({ sheet: d.sheet, m: d.m, always: d.alpha >= 0.5 }));
+    if (!thinLines() && !list.some((w) => w.always || Math.hypot(w.m[0], w.m[1]) > SHARP_FROM)) {
       this.sharp.want([], this.canvas.width, this.canvas.height);
       return;
     }

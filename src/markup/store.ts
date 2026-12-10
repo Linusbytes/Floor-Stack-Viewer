@@ -5,7 +5,9 @@ import { apply } from '../affine.ts';
 import { S, alignMat, emit, getAlign, hash, levelOpacity, levelSettings, sheetById, store, toast } from '../state.ts';
 import type { Pt, SheetInfo } from '../types.ts';
 import {
+  FILLABLE_TYPES,
   MEASURE_TYPES,
+  TEXT_TYPES,
   TOOL_NAMES,
   bbox,
   cloneMarkup,
@@ -70,6 +72,10 @@ export const MK = {
   undo: [] as string[],
   redo: [] as string[],
   clip: [] as Markup[],
+  /** copied formatting (Ctrl+Alt+C / format painter) */
+  styleClip: null as MarkupStyle | null,
+  /** format painter on: a click on a markup gives it styleClip */
+  painter: false,
   /** markup flashing after a jump */
   flash: null as null | { id: string; until: number },
 };
@@ -370,9 +376,75 @@ export function setTool(t: Tool | null): void {
   if (MK.tool === t) t = null;
   MK.tool = t;
   MK.toolStyle = t && t !== 'eraser' && t !== 'calibrate' ? (t === 'area' && shadeMode() ? shadeStyle() : styleFor(t)) : null;
-  if (t) MK.selected = [];
+  if (t) {
+    MK.selected = [];
+    MK.painter = false;
+    document.body.dataset.painter = '';
+  }
   document.body.dataset.tool = t ?? '';
   markupsChanged();
+}
+
+// ---------------------------------------------------------------- formatting: copy / paste / painter
+const ENDS_TYPES: readonly MarkupType[] = ['line', 'arrow', 'polyline', 'callout', 'distance', 'perimeter'];
+const CLOUD_LINE: readonly MarkupType[] = ['polygon', 'cloud', 'area'];
+
+/** Copies the formatting of the (first) selected markup. */
+export function copyFormat(): boolean {
+  const m = selectedMarkups()[0];
+  if (!m) return false;
+  MK.styleClip = { ...m.style };
+  return true;
+}
+
+/** The copied formatting as it applies to a markup of another kind: what that kind has no use for stays as it was. */
+function formatFor(m: Markup, src: MarkupStyle): MarkupStyle {
+  const s: MarkupStyle = { ...m.style, ...src };
+  if (!FILLABLE_TYPES.includes(m.type)) {
+    s.fill = m.style.fill;
+    s.fillMode = m.style.fillMode;
+    s.fillOpacity = m.style.fillOpacity;
+    s.blend = m.style.blend;
+  }
+  if (!ENDS_TYPES.includes(m.type)) {
+    s.arrowStart = m.style.arrowStart;
+    s.arrowEnd = m.style.arrowEnd;
+  }
+  if (s.line === 'cloud' && !CLOUD_LINE.includes(m.type)) s.line = m.style.line;
+  if (!TEXT_TYPES.includes(m.type)) {
+    s.fontSize = m.style.fontSize;
+    s.textColor = m.type === 'area' || MEASURE_TYPES.includes(m.type) ? s.stroke : m.style.textColor;
+  }
+  if (m.type === 'stamp') {
+    s.stroke = s.textColor = m.style.stroke; // a stamp keeps its own colour
+  }
+  if (s.fillOpacity === undefined) delete s.fillOpacity;
+  if (s.blend === undefined) delete s.blend;
+  return s;
+}
+
+/** Gives markups the copied formatting (one undo step). */
+export function pasteFormat(ids: string[]): number {
+  const src = MK.styleClip;
+  if (!src) return 0;
+  const ok = ids.filter((id) => {
+    const m = byId(id);
+    return m && !levelLocked(m.level);
+  });
+  if (!ok.length) return 0;
+  editMarkups(ok, (m) => {
+    m.style = formatFor(m, src);
+  });
+  return ok.length;
+}
+
+/** Format painter: copies the selection's formatting, then each markup clicked takes it (Esc or the button again ends). */
+export function setPainter(on: boolean): boolean {
+  if (on && !copyFormat()) return false;
+  MK.painter = on;
+  document.body.dataset.painter = on ? '1' : '';
+  markupsChanged();
+  return true;
 }
 
 // ---------------------------------------------------------------- clipboard

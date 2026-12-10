@@ -325,6 +325,9 @@ body[data-placing] #stage::after { content: ''; position: absolute; inset: 0; bo
 .rprops .pfill { display: inline-flex; gap: 1px; }
 .rprops .pop { display: inline-flex; align-items: center; gap: 3px; }
 .rprops .ppct { min-width: 30px; font-size: 11px; color: var(--muted, #9aa); font-variant-numeric: tabular-nums; }
+.rprops .plbl { display: inline-grid; place-items: center; }
+.rprops .plbl svg { width: 14px; height: 14px; }
+body[data-painter='1'] #view { cursor: copy !important; }
 .rprops .pgal { display: inline-flex; gap: 2px; padding: 0 4px; }
 .rprops .pm svg { display: block; }
 .psw { display: inline-grid; place-items: center; }

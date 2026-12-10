@@ -17,6 +17,11 @@ export interface SharpWant {
   sheet: SheetInfo;
   /** sheet px -> device px for the current view */
   m: Mat;
+  /**
+   * Re-render from the PDF at any zoom, not only beyond the tiles' resolution (the focus floor). Tiles shrunk
+   * below their resolution lose the thin lines to grey; a vector render keeps every line a crisp, dark pixel.
+   */
+  always?: boolean;
 }
 
 interface Job {
@@ -70,6 +75,8 @@ interface Region {
   scale: number;
   pw: number;
   ph: number;
+  /** on the device pixel grid (see region()) */
+  grid: boolean;
 }
 
 /** Margin rendered around the viewport (fraction of its size) so small pans stay sharp. */
@@ -112,7 +119,11 @@ export class SharpPass {
     this.W = W;
     this.H = H;
     this.opts = opts;
-    const usable = list.filter((w) => w.sheet.pdf && !this.failed.has(w.sheet.id) && Math.hypot(w.m[0], w.m[1]) > sharpFrom() && !this.gl.hasPatch(w.sheet, w.m));
+    const usable = list.filter((w) => {
+      if (!w.sheet.pdf || this.failed.has(w.sheet.id) || !(w.always || Math.hypot(w.m[0], w.m[1]) > sharpFrom())) return false;
+      const reg = this.region(w.sheet, w.m, w.always);
+      return !!reg && !this.gl.exactPatch(w.sheet, w.m, reg.scale);
+    });
     this.gl.trimPatches(new Set(list.map((w) => w.sheet.id)), PATCH_BUDGET);
     for (const job of [...this.jobs.values()]) if (!job.cancelled && !usable.some((w) => w.sheet.id === job.sheet.id && same(w.m, job.m))) this.drop(job);
     this.queue = usable.filter((w) => ![...this.jobs.values()].some((j) => !j.cancelled && j.sheet.id === w.sheet.id));
@@ -139,7 +150,7 @@ export class SharpPass {
     this.jobs.delete(job.id);
   }
 
-  private region(sheet: SheetInfo, m: Mat): Region | null {
+  private region(sheet: SheetInfo, m: Mat, always = false): Region | null {
     const scale0 = Math.hypot(m[0], m[1]);
     // visible part of the sheet (the view is a similarity; with rotation the bounding box is used)
     const inv = 1 / (m[0] * m[3] - m[1] * m[2]);
@@ -162,14 +173,22 @@ export class SharpPass {
     // (memScale is 1 unless the GPU has refused memory; then patches are made smaller)
     const maxPx = (this.opts.maxPx ?? MAX_PATCH_PX) * this.gl.memScale;
     const scale = Math.min(scale0, cap / (x1 - x0), cap / (y1 - y0), Math.sqrt(maxPx / ((x1 - x0) * (y1 - y0))));
-    if (scale < sharpFrom()) return null;
-    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale, pw: Math.max(1, Math.round((x1 - x0) * scale)), ph: Math.max(1, Math.round((y1 - y0) * scale)) };
+    if (scale < sharpFrom() && !always) return null;
+    // Unrotated and at full screen resolution: put the patch on the device pixel grid, so each of its pixels
+    // lands exactly on one screen pixel. Otherwise the GPU blends neighbouring pixels and every line goes soft.
+    if (scale === scale0 && Math.abs(m[1]) < 1e-9 && Math.abs(m[2]) < 1e-9 && m[0] > 0 && Math.abs(m[3] - m[0]) < 1e-9 * m[0]) {
+      const dx0 = Math.floor(m[4] + x0 * scale), dy0 = Math.floor(m[5] + y0 * scale);
+      const dx1 = Math.ceil(m[4] + x1 * scale), dy1 = Math.ceil(m[5] + y1 * scale);
+      const pw = Math.max(1, dx1 - dx0), ph = Math.max(1, dy1 - dy0);
+      if (pw <= cap && ph <= cap) return { x: (dx0 - m[4]) / scale, y: (dy0 - m[5]) / scale, w: pw / scale, h: ph / scale, scale, pw, ph, grid: true };
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale, pw: Math.max(1, Math.round((x1 - x0) * scale)), ph: Math.max(1, Math.round((y1 - y0) * scale)), grid: false };
   }
 
   private pump(): void {
     while (this.queue.length && this.jobs.size < CONCURRENT) {
       const w = this.queue.shift()!;
-      const reg = this.region(w.sheet, w.m);
+      const reg = this.region(w.sheet, w.m, w.always);
       if (!reg) continue;
       const job: Job = { id: ++this.seq, sheet: w.sheet, m: w.m, cancelled: false, task: null, hair: thinLines() ? (this.opts.hair ?? 1) : 0 };
       this.jobs.set(job.id, job);
@@ -195,7 +214,7 @@ export class SharpPass {
   }
 
   private done(job: Job, reg: Region, source: TexImageSource, ms: number): void {
-    if (!this.gl.setPatch(job.sheet.id, source, reg.x, reg.y, reg.w, reg.h, reg.scale, reg.pw, reg.ph)) {
+    if (!this.gl.setPatch(job.sheet.id, source, reg.x, reg.y, reg.w, reg.h, reg.scale, reg.pw, reg.ph, reg.grid)) {
       // the GPU had no room: it now keeps less and the next try is smaller; at the smallest, this sheet stays on its tiles
       if (this.gl.memScale <= MEM_FLOOR) this.failed.add(job.sheet.id);
       this.log.push(`${job.sheet.id} ${reg.pw}x${reg.ph} not kept (GPU memory)`);

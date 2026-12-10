@@ -45,6 +45,8 @@ export interface Patch {
   scale: number;
   bytes: number;
   used: number;
+  /** rendered on the device pixel grid: each texel lands on one screen pixel (no resampling blur) */
+  grid: boolean;
 }
 
 interface Tile {
@@ -405,13 +407,31 @@ export class GLSheets {
     return !vis || !!this.patchFor(sheet, vis, Math.hypot(m[0], m[1]));
   }
 
+  /**
+   * True when the sheet's patch is exactly right for this view: it covers what is visible, it was rendered at
+   * `scale` (the resolution a new one would get), and, if it was made on the pixel grid, it is still on it.
+   * Otherwise the patch may still be drawn (better than tiles) but a new one is worth rendering.
+   */
+  exactPatch(sheet: SheetInfo, m: Mat, scale: number): boolean {
+    const vis = this.visible(sheet, m);
+    if (!vis) return true;
+    const p = this.patches.get(sheet.id);
+    if (!p || Math.abs(p.scale / scale - 1) > 1e-4) return false;
+    const eps = 0.5 / scale;
+    if (vis[0] < p.x - eps || vis[1] < p.y - eps || vis[2] > p.x + p.w + eps || vis[3] > p.y + p.h + eps) return false;
+    if (!p.grid) return true;
+    const dx = m[0] * p.x + m[2] * p.y + m[4];
+    const dy = m[1] * p.x + m[3] * p.y + m[5];
+    return Math.abs(dx - Math.round(dx)) < 0.02 && Math.abs(dy - Math.round(dy)) < 0.02;
+  }
+
   /** Keeps a sharp patch; false if the GPU did not take it (the tiles then stay on screen). */
-  setPatch(id: string, src: TexImageSource, x: number, y: number, w: number, h: number, scale: number, pw: number, ph: number): boolean {
+  setPatch(id: string, src: TexImageSource, x: number, y: number, w: number, h: number, scale: number, pw: number, ph: number, grid = false): boolean {
     if (!this.ok) return false;
     this.dropPatch(id);
     const tex = this.texture(src);
     if (!tex) return false;
-    this.patches.set(id, { tex, x, y, w, h, scale, bytes: pw * ph * 4, used: this.frame });
+    this.patches.set(id, { tex, x, y, w, h, scale, bytes: pw * ph * 4, used: this.frame, grid });
     this.gen++;
     return true;
   }

@@ -14,7 +14,8 @@ import {
   type MarkupStyle,
   type MarkupType,
 } from './model.ts';
-import { MK, editMarkups, markupsChanged, onMarkups, redoMarkup, savePrefs, selectedMarkups, setAreaMode, shadeMode, undoMarkup, type Tool } from './store.ts';
+import { fillAlphaOf } from './appearance.ts';
+import { MK, editMarkups, markupsChanged, onMarkups, pasteFormat, redoMarkup, savePrefs, selectedMarkups, setAreaMode, setPainter, shadeMode, undoMarkup, type Tool } from './store.ts';
 import { keyOf, toolOn } from './tools.ts';
 
 type Kid = Node | string | null | undefined | false;
@@ -254,7 +255,7 @@ function renderProps(): void {
   const tool = MK.tool && MK.tool !== 'eraser' && MK.tool !== 'calibrate' ? (MK.tool as MarkupType) : null;
   const style: MarkupStyle | null = tool ? MK.toolStyle : sel[0]?.style ?? null;
   const type: MarkupType | null = tool ?? sel[0]?.type ?? null;
-  const sig = JSON.stringify([tool, sel.map((m) => [m.id, m.type]), style, MK.prefs.stamp, sel[0]?.issue?.id, MK.prefs.areaMode]);
+  const sig = JSON.stringify([tool, sel.map((m) => [m.id, m.type]), style, MK.prefs.stamp, sel[0]?.issue?.id, MK.prefs.areaMode, MK.painter, !!MK.styleClip]);
   if (sig === propsSig) return;
   propsSig = sig;
   if (!style || !type) {
@@ -325,7 +326,20 @@ function renderProps(): void {
       live({ opacity: v / 100 });
     },
     onchange: (e: Event) => set({ opacity: Number((e.target as HTMLInputElement).value) / 100 }) });
-  kids.push(el('span', { class: 'pop', title: 'Opacity' }, op, pct));
+  kids.push(el('span', { class: 'pop', title: 'Opacity of the whole markup' }, op, pct));
+  // fill opacity: from solid (100 %) to fully see-through (0 %), the outline unchanged
+  if (FILLABLE_TYPES.includes(type) && type !== 'highlight' && style.fill) {
+    const fo = Math.round(fillAlphaOf({ type, style }) * 100);
+    const fpct = el('span', { class: 'ppct' }, `${fo}%`);
+    const fr = el('input', { type: 'range', min: 0, max: 100, value: fo, class: 'pr', 'aria-label': 'Fill opacity',
+      oninput: (e: Event) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        fpct.textContent = `${v}%`;
+        live({ fillOpacity: v / 100 });
+      },
+      onchange: (e: Event) => set({ fillOpacity: Number((e.target as HTMLInputElement).value) / 100 }) });
+    kids.push(el('span', { class: 'pop pfo', title: `Fill opacity ${fo}% – 100 % solid, 0 % see-through (outline stays)` }, el('span', { class: 'plbl', html: ICONS.fillDrop }), fr, fpct));
+  }
   if (FILLABLE_TYPES.includes(type) && type !== 'highlight') {
     kids.push(el('select', { class: 'ps', title: 'Blend mode – Multiply keeps the drawing under a shade dark and readable', onchange: (e: Event) => {
       const v = (e.target as HTMLSelectElement).value;
@@ -366,6 +380,21 @@ function renderProps(): void {
     savePrefs();
     toast(`Default style for ${defName} saved`);
   } }));
+  if (!tool && sel.length) {
+    kids.push(el('button', {
+      class: 'pb' + (MK.painter ? ' on' : ''),
+      html: ICONS.painter,
+      title: MK.painter ? 'Format painter on – click markups to give them this formatting (Esc ends)' : 'Format painter: copy this formatting, then click other markups (Ctrl+Alt+C copies, Ctrl+Alt+V applies to the selection)',
+      'aria-pressed': String(MK.painter),
+      onclick: () => setPainter(!MK.painter),
+    }));
+    if (MK.styleClip && !MK.painter) {
+      kids.push(el('button', { class: 'pb', html: ICONS.pasteFormat, title: `Apply copied formatting to the ${sel.length > 1 ? `${sel.length} selected markups` : 'selected markup'} (Ctrl+Alt+V)`, onclick: () => {
+        const n = pasteFormat(sel.map((m) => m.id));
+        if (n) toast(`Formatting applied to ${n} markup${n > 1 ? 's' : ''}`);
+      } }));
+    }
+  }
   if (!tool && sel.length === 1) {
     const m = sel[0];
     kids.push(el('button', { class: 'pb issue' + (m.issue ? ' on' : ''), html: ICONS.issues, title: m.issue ? `${m.issue.id} – open in the issue register` : 'Make this markup an issue (I)', onclick: () => actions.makeIssue() }));

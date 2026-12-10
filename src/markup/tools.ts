@@ -36,7 +36,11 @@ import {
   redoMarkup,
   select,
   selectedMarkups,
+  copyFormat,
+  markupAlpha,
+  pasteFormat,
   setCalibration,
+  setPainter,
   setTool,
   shadeMode,
   shadeStyle,
@@ -216,6 +220,14 @@ export function pointerDown(sx: number, sy: number, e: PointerEvent): boolean {
     return true;
   }
   const id = hitMarkup(sx, sy);
+  if (MK.painter) {
+    // format painter: the markup clicked takes the copied formatting; a click on paper (or a pan) does nothing
+    if (!id) return false;
+    const m = byId(id);
+    if (m && levelLocked(m.level)) toast(`${m.level} is locked`);
+    else if (pasteFormat([id])) select([id]);
+    return true;
+  }
   if (id) {
     if (e.shiftKey) {
       select(MK.selected.includes(id) ? MK.selected.filter((x) => x !== id) : [...MK.selected, id]);
@@ -561,6 +573,26 @@ export function keyOf(t: Tool): string {
 export function markupKey(e: KeyboardEvent): boolean {
   const mod = e.ctrlKey || e.metaKey;
   const k = e.key;
+  if (k === 'Escape' && MK.painter) {
+    setPainter(false);
+    return true;
+  }
+  if (mod && e.altKey && S.mode === 'view') {
+    // formatting: Ctrl+Alt+C copies the selected markup's, Ctrl+Alt+V gives it to the selected markups
+    const code = e.code;
+    if (code === 'KeyC') {
+      if (copyFormat()) toast('Formatting copied – select markups, then Ctrl+Alt+V');
+      return true;
+    }
+    if (code === 'KeyV') {
+      if (!MK.styleClip) toast('No formatting copied yet (Ctrl+Alt+C on a markup)');
+      else {
+        const n = pasteFormat(MK.selected);
+        if (n) toast(`Formatting applied to ${n} markup${n > 1 ? 's' : ''}`);
+      }
+      return true;
+    }
+  }
   if (mod) {
     if (S.mode === 'edit') return false; // riser editing keeps its own undo
     const l = k.toLowerCase();
@@ -625,6 +657,10 @@ export function toolOn(t: Tool | null): void {
 
 /** Esc: drop the drawing in progress, then the tool, then the selection. */
 export function markupEscape(): boolean {
+  if (MK.painter) {
+    setPainter(false);
+    return true;
+  }
   if (editor) {
     closeEditor();
     return true;
@@ -645,8 +681,45 @@ export function markupEscape(): boolean {
   return false;
 }
 
+// ---------------------------------------------------------------- box select (Shift / Ctrl + drag across markups)
+let selBox: [number, number, number, number] | null = null; // screen px
+
+/** Shows (or hides, null) the selection box being dragged. */
+export function boxPreview(r: [number, number, number, number] | null): void {
+  selBox = r;
+  emit('render');
+}
+
+/** Selects the markups of the focus level the box touches; with `add` they join the current selection. */
+export function boxSelect(r: [number, number, number, number], add: boolean): number {
+  selBox = null;
+  const a = port.toBuilding(Math.min(r[0], r[2]), Math.min(r[1], r[3]));
+  const b = port.toBuilding(Math.max(r[0], r[2]), Math.max(r[1], r[3]));
+  const level = S.levels[S.focus];
+  const ids = MK.list
+    .filter((m) => m.level === level && markupAlpha(m, S.focus) > 0)
+    .filter((m) => {
+      const bb = bbox(m);
+      return bb[0] <= b[0] && bb[2] >= a[0] && bb[1] <= b[1] && bb[3] >= a[1];
+    })
+    .map((m) => m.id);
+  select(add ? [...new Set([...MK.selected, ...ids])] : ids);
+  return ids.length;
+}
+
 // ---------------------------------------------------------------- overlay: the item being drawn, snap marker
 export function drawToolOverlay(ctx: CanvasRenderingContext2D, view: View): void {
+  if (selBox) {
+    const [x0, y0, x1, y1] = selBox;
+    ctx.save();
+    ctx.fillStyle = 'rgba(28, 126, 214, 0.08)';
+    ctx.strokeStyle = '#1c7ed6';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 3]);
+    ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    ctx.strokeRect(Math.min(x0, x1) + 0.5, Math.min(y0, y1) + 0.5, Math.abs(x1 - x0), Math.abs(y1 - y0));
+    ctx.restore();
+  }
   const k = ptScale();
   if (calLine) {
     const [a, b] = calLine.map((p) => view.toScreen(p));

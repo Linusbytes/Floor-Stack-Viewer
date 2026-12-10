@@ -245,7 +245,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
 
   // ---- pointer: pan, pinch, select, add, drag
   const ptrs = new Map<number, { x: number; y: number }>();
-  let drag: null | { kind: 'pan' | 'marker'; x0: number; y0: number; moved: boolean; key?: number; before?: string; off?: [number, number] } = null;
+  let drag: null | { kind: 'pan' | 'marker' | 'box'; x0: number; y0: number; moved: boolean; key?: number; before?: string; off?: [number, number]; add?: boolean } = null;
   let pinch: null | { d: number; cx: number; cy: number } = null;
   const pos = (e: PointerEvent) => {
     const r = canvas.getBoundingClientRect();
@@ -269,6 +269,11 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
       return;
     }
     drag = { kind: 'pan', x0: p.x, y0: p.y, moved: false };
+    // Shift / Ctrl + drag on paper: a selection box across markups (Ctrl adds to the selection).
+    // A Shift+click without moving still pins the crosshair (handled on release).
+    if (S.mode === 'view' && !MK.tool && !MK.painter && e.button === 0 && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+      drag = { kind: 'box', x0: p.x, y0: p.y, moved: false, add: e.ctrlKey || e.metaKey };
+    }
     if (S.mode === 'edit' && e.button === 0) {
       const hit = renderer.hit(p.x, p.y, 13, true);
       const r = hit ? riserByKey(hit.key) : undefined;
@@ -303,6 +308,9 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
       if (drag.kind === 'marker') {
         A.moveRiser(drag.key!, renderer.toBuilding(p.x + drag.off![0], p.y + drag.off![1]));
         canvas.style.cursor = 'grabbing';
+      } else if (drag.kind === 'box') {
+        Mk.boxPreview([drag.x0, drag.y0, p.x, p.y]);
+        canvas.style.cursor = 'crosshair';
       } else {
         A.panBy(p.x - prev.x, p.y - prev.y);
         canvas.style.cursor = 'grabbing';
@@ -330,6 +338,15 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     const d = drag;
     drag = null;
     canvas.style.cursor = '';
+    if (d?.kind === 'box' && d.moved) {
+      Mk.pointerUp(p.x, p.y, e); // ends a pending "click on paper deselects" (moved: it keeps the selection)
+      if (e.type === 'pointercancel') Mk.boxPreview(null);
+      else {
+        const n = Mk.boxSelect([d.x0, d.y0, p.x, p.y], !!d.add);
+        if (!n && !d.add) toast('No markups in the box');
+      }
+      return;
+    }
     if (had && e.type !== 'pointercancel' && Mk.pointerUp(p.x, p.y, e)) return;
     if (!d || !had || e.type === 'pointercancel') return;
     if (d.kind === 'marker' && d.moved) {
