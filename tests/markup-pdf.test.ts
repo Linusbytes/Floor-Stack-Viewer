@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRef, PDFString } from 'pdf-lib';
 import { exportAnnotatedPdf, mergeImport, pageGeomOf, readPdfAnnotations, type SheetCtx } from '../src/markup/pdfio.ts';
 import { readXfdf, writeXfdf } from '../src/markup/xfdf.ts';
+import { flip, reorder, rotate } from '../src/markup/arrange.ts';
 import { MARKUP_TYPES, measureValue, newName, toolDefaults, type Markup, type MarkupType } from '../src/markup/model.ts';
 import type { Pt } from '../src/types.ts';
 
@@ -276,6 +277,23 @@ test('XFDF: write and read back', async () => {
   const got = readXfdf(x, sheet, geom).map((a) => a.markup).filter((m): m is Markup => !!m);
   assert.equal(got.length, original.length);
   for (const m of original) sameMarkup(got.find((g) => g.id === m.id)!, m);
+});
+
+test('XFDF: the stacking order set on the Arrange tab and the arranged geometry survive the round trip', async () => {
+  const geom = await pageGeomOf(src);
+  const boxes = structuredClone(original.filter((m) => m.type === 'rect' || m.type === 'ellipse' || m.type === 'cloud')).slice(0, 2);
+  assert.ok(boxes.length >= 1);
+  let list = structuredClone(original);
+  list = reorder(list, [list[0].id], 'front');
+  list = reorder(list, [list[2].id], 'back');
+  for (const b of boxes) {
+    const m = list.find((x) => x.id === b.id)!;
+    rotate(m, 1);
+    flip(m, 'h');
+  }
+  const got = readXfdf(writeXfdf(sheet, geom, list, sheet.fileName, label), sheet, geom).map((a) => a.markup).filter((m): m is Markup => !!m);
+  assert.deepEqual(got.map((m) => m.id), list.map((m) => m.id));
+  for (const m of list) sameMarkup(got.find((g) => g.id === m.id)!, m);
 });
 
 test('flatten: marks drawn into the page, no annotations added, SHX kept, source untouched', async () => {
