@@ -2,6 +2,7 @@
 // of the vector segments in the sheet PDF (read once per sheet with pdf.js, in
 // its worker; the tiles are only pictures). Used by the measure tools and Calibrate.
 import { apply, type Mat } from '../affine.ts';
+import { pdfDoc, pdfjs, sheetPdfUrl } from '../pdfdocs.ts';
 import { S, alignMat, sheetById } from '../state.ts';
 import type { Pt, SheetInfo } from '../types.ts';
 
@@ -23,14 +24,16 @@ interface Index {
 
 const indexes = new Map<string, Index | Promise<Index | null> | null>();
 
-type PdfJs = typeof import('pdfjs-dist');
-let lib: Promise<PdfJs> | null = null;
-function pdfjs(): Promise<PdfJs> {
-  lib ??= import('pdfjs-dist').then((l) => {
-    l.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
-    return l;
-  });
-  return lib;
+/** Lets the browser draw a frame when a long loop has run for a few ms (keeps the plan responsive). */
+function slicer(budgetMs = 8): () => Promise<void> | null {
+  let t0 = performance.now();
+  return () => {
+    if (performance.now() - t0 < budgetMs) return null;
+    return new Promise<void>((r) => setTimeout(() => {
+      t0 = performance.now();
+      r();
+    }, 0));
+  };
 }
 
 const mulM = (a: number[], b: number[]): number[] => [
@@ -42,8 +45,9 @@ const mulM = (a: number[], b: number[]): number[] => [
 /** Stroked straight segments of a page in sheet px (same walk as tools/lib/vector.mjs). */
 async function readSegments(sheet: SheetInfo): Promise<number[]> {
   const L = await pdfjs();
-  const doc = await L.getDocument({ url: new URL(S.base + sheet.pdf, location.href).href, verbosity: 0 }).promise;
-  try {
+  const doc = await pdfDoc(sheetPdfUrl(S.base, sheet)); // shared with the sharp pass: no second download or parse
+  const pause = slicer();
+  {
     const page = await doc.getPage(sheet.page ?? 1);
     const vp = page.getViewport({ scale: S.project.dpi / 72 });
     const ops = await page.getOperatorList();
@@ -67,6 +71,7 @@ async function readSegments(sheet: SheetInfo): Promise<number[]> {
     const rect = (x: number, y: number, w: number, h: number) => { move(x, y); line(x + w, y); line(x + w, y + h); line(x, y + h); close(); };
     const flush = () => { for (const v of pending) out.push(v); pending = []; has = false; };
     for (let i = 0; i < ops.fnArray.length; i++) {
+      if ((i & 1023) === 0) await pause();
       const fn = ops.fnArray[i];
       const a = ops.argsArray[i];
       if (fn === O.save) stack.push([...ctm]);
@@ -102,10 +107,8 @@ async function readSegments(sheet: SheetInfo): Promise<number[]> {
         flush();
       } else if (clearOps.has(fn)) { pending = []; has = false; }
     }
-    page.cleanup();
+    // no page.cleanup(): the document is shared, and cleanup would drop the sharp pass's cached drawing
     return out;
-  } finally {
-    void doc.destroy();
   }
 }
 
@@ -114,17 +117,32 @@ function key(cx: number, cy: number): string {
 }
 
 function build(raw: number[], m: Mat, sig: string): Index {
+  const idx: Index = { sig, segs: new Float64Array(raw.length), pts: new Map(), cells: new Map() };
+  addSegments(idx, raw, m, 0, raw.length / 4);
+  return idx;
+}
+
+/** Same as build, in slices that leave the browser free to draw between them. */
+async function buildSliced(raw: number[], m: Mat, sig: string): Promise<Index> {
+  const idx: Index = { sig, segs: new Float64Array(raw.length), pts: new Map(), cells: new Map() };
   const n = raw.length / 4;
-  const segs = new Float64Array(raw.length);
-  const pts = new Map<string, number[]>();
-  const cells = new Map<string, number[]>();
+  const pause = slicer();
+  for (let i = 0; i < n; i += 2000) {
+    addSegments(idx, raw, m, i, Math.min(n, i + 2000));
+    await pause();
+  }
+  return idx;
+}
+
+function addSegments(idx: Index, raw: number[], m: Mat, from: number, to: number): void {
+  const { segs, pts, cells } = idx;
   const addPt = (x: number, y: number, kind: number, len: number) => {
     const k = key(Math.floor(x / CELL), Math.floor(y / CELL));
     let a = pts.get(k);
     if (!a) pts.set(k, (a = []));
     a.push(x, y, kind, len);
   };
-  for (let i = 0; i < n; i++) {
+  for (let i = from; i < to; i++) {
     const a = apply(m, [raw[4 * i], raw[4 * i + 1]]);
     const b = apply(m, [raw[4 * i + 2], raw[4 * i + 3]]);
     segs.set([a[0], a[1], b[0], b[1]], 4 * i);
@@ -146,7 +164,6 @@ function build(raw: number[], m: Mat, sig: string): Index {
       if (c[c.length - 1] !== i) c.push(i);
     }
   }
-  return { sig, segs, pts, cells };
 }
 
 /** Starts reading the linework of a sheet (no-op if it is loaded or loading). */
@@ -163,8 +180,8 @@ async function indexFor(sheetId: string | undefined): Promise<Index | null> {
   if (have && !(have instanceof Promise) && have.sig === sig) return have;
   if (have instanceof Promise) return have;
   const p = readSegments(sh)
-    .then((raw) => {
-      const idx = build(raw, m, sig);
+    .then(async (raw) => {
+      const idx = await buildSliced(raw, m, sig);
       indexes.set(sh.id, idx);
       return idx;
     })

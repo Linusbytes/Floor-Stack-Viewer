@@ -6,7 +6,7 @@ import { clampWindow, normalisePicked } from './depth.ts';
 import * as Notes from './notes.ts';
 import { initNotes } from './notesUi.ts';
 import { initOrient, orientKey } from './orient.ts';
-import { initLens, lensEscape, lensKey } from './lens.ts';
+import { initLens, lensEscape, lensKey, swipeSwapKey } from './lens.ts';
 import { Register } from './register.ts';
 import { Renderer } from './renderer.ts';
 import {
@@ -32,7 +32,7 @@ import { bindNav, gotoBox, gotoMarkup } from './markup/nav.ts';
 import { initRibbon, refresh as refreshRibbon } from './markup/ribbon.ts';
 import { MK, byId, loadMarkups, onMarkups, selectedMarkups } from './markup/store.ts';
 import * as Mk from './markup/tools.ts';
-import { clearSearch, initSearch, openSearch, refreshSearch } from './search/searchUi.ts';
+import { clearSearch, initSearch, openSearch, prefetchSearch, refreshSearch } from './search/searchUi.ts';
 import { currentTab, initTabs, onTabShown, showTab } from './sideTabs.ts';
 import { bindSnapshot, captureMarkup, snapshot } from './snapshot.ts';
 import { alignMat } from './state.ts';
@@ -48,6 +48,7 @@ async function boot(): Promise<void> {
   const q = new URLSearchParams(location.search);
   const base = q.get('project') ?? './project/';
   S.base = base.endsWith('/') ? base : base + '/';
+  A.prefetchText(['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json']);
 
   const projText = await A.fetchText('project.json');
   if (!projText) {
@@ -143,6 +144,9 @@ async function boot(): Promise<void> {
   };
   window.addEventListener('hashchange', fromHash);
   setTimeout(fromHash, 50);
+  // the search index (about 0.3 MB) is read once the plan is up and the browser is idle
+  const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+  setTimeout(() => (ric ? ric(prefetchSearch, { timeout: 4000 }) : prefetchSearch()), 2500);
 }
 
 function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {
@@ -413,6 +417,10 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     }
     if (!mod && !e.altKey) {
       if (k === 's') {
+        if (swipeSwapKey(k, e)) {
+          e.preventDefault();
+          return;
+        }
         void snapshot(e.shiftKey ? 'region' : 'clip');
         e.preventDefault();
         return;

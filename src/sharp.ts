@@ -10,10 +10,8 @@
 import type { Mat } from './affine.ts';
 import type { GLSheets } from './glsheets.ts';
 import { thinLines } from './lineWeights.ts';
+import { pdfDoc } from './pdfdocs.ts';
 import type { SheetInfo } from './types.ts';
-
-type PdfJs = typeof import('pdfjs-dist');
-type PdfDoc = Awaited<ReturnType<PdfJs['getDocument']>['promise']>;
 
 export interface SharpWant {
   sheet: SheetInfo;
@@ -98,10 +96,6 @@ export class SharpPass {
   private H = 1;
   private failed = new Set<string>();
   private opts: SharpOpts = {};
-
-  private lib: Promise<PdfJs> | null = null;
-  private docs = new Map<string, { doc: Promise<PdfDoc>; used: number }>();
-  private tick = 0;
 
   constructor(gl: GLSheets, base: string, dpi: number, onReady: () => void) {
     this.gl = gl;
@@ -204,31 +198,8 @@ export class SharpPass {
     if (this.log.length > 40) this.log.shift();
   }
 
-  private pdfjs(): Promise<PdfJs> {
-    this.lib ??= import('pdfjs-dist').then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
-      return lib;
-    });
-    return this.lib;
-  }
-
-  private doc(url: string): Promise<PdfDoc> {
-    let d = this.docs.get(url);
-    if (!d) {
-      d = { doc: this.pdfjs().then((lib) => lib.getDocument({ url, verbosity: 0 }).promise), used: 0 };
-      this.docs.set(url, d);
-    }
-    d.used = ++this.tick;
-    if (this.docs.size > 6) {
-      const old = [...this.docs.entries()].sort((a, b) => a[1].used - b[1].used)[0];
-      this.docs.delete(old[0]);
-      void old[1].doc.then((x) => x.destroy()).catch(() => {});
-    }
-    return d.doc;
-  }
-
   private async render(job: Job, reg: Region): Promise<HTMLCanvasElement | null> {
-    const doc = await this.doc(this.base + job.sheet.pdf);
+    const doc = await pdfDoc(this.base + job.sheet.pdf);
     if (job.cancelled) return null;
     const page = await doc.getPage(job.sheet.page ?? 1);
     if (job.cancelled) return null;

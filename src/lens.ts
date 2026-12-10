@@ -116,11 +116,17 @@ export function toggleLens(want: 'lens' | 'swipe'): void {
   }
   setLens(S.settings.lens === want ? 'off' : want);
   if (S.settings.lens === 'lens') toast(`Lens shows ${describeTarget()}. Shift+L changes the level, Alt+wheel the size.`);
-  else if (S.settings.lens === 'swipe') toast(`Right of the divider: ${describeTarget()}. Drag the divider; Shift+Y changes the level.`);
+  else if (S.settings.lens === 'swipe') toast(`Right of the divider: ${describeTarget()}. Drag the divider; Shift+S swaps upper / lower floor.`);
+}
+
+/** Shift+S while swiping swaps the compared floor (upper / lower), as it always did; otherwise Shift+S is the region snapshot. */
+export function swipeSwapKey(k: string, e: KeyboardEvent): boolean {
+  if (k !== 's' || !e.shiftKey || S.settings.lens !== 'swipe') return false;
+  return lensKey('y', e);
 }
 
 export function lensKey(k: string, e: KeyboardEvent): boolean {
-  // S is the snapshot key; swipe is on Y
+  // S is the snapshot key; swipe is on Y (Shift+S still swaps the floor while swiping: swipeSwapKey)
   if (k !== 'l' && k !== 'y') return false;
   const want = k === 'l' ? 'lens' : 'swipe';
   if (e.shiftKey && S.settings.lens !== 'off') {

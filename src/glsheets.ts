@@ -56,7 +56,11 @@ interface Tile {
   w: number;
   h: number;
   used: number;
+  key: string;
 }
+
+/** Frames a tile may stay unwanted while still downloading before its request is dropped (fast pans). */
+const STALE_FRAMES = 45;
 
 const VS = `
 attribute vec2 aPos;
@@ -209,21 +213,24 @@ export class GLSheets {
     this.onGpu = 0;
   }
 
-  private tile(sheet: SheetInfo, level: number, c: number, r: number, fetch: boolean, pin = false): Tile | null {
+  private tile(sheet: SheetInfo, level: number, c: number, r: number, fetch: boolean, pin = false, ahead = false): Tile | null {
     const key = `${sheet.id}/${level}/${c}_${r}`;
     let t = this.tiles.get(key);
     if (t) {
       t.used = this.frame;
       if (pin) t.pinned = true;
+      if (!ahead && t.state === 0 && t.img && t.img.fetchPriority !== 'high') t.img.fetchPriority = 'high';
       return t;
     }
     if (!fetch) return null;
     const img = new Image();
-    t = { tex: null, img, state: 0, pinned: pin, w: 0, h: 0, used: this.frame };
+    t = { tex: null, img, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
     this.tiles.set(key, t);
     const entry = t;
     this.pending++;
     img.decoding = 'async';
+    // what is on screen now first; tiles fetched ahead (other levels, base pyramid) behind it
+    img.fetchPriority = ahead ? 'low' : 'high';
     img.src = `${this.baseUrl}${sheet.tiles}/${level}/${c}_${r}.${sheet.format}`;
     img
       .decode()
@@ -242,6 +249,18 @@ export class GLSheets {
         this.pending--;
       });
     return t;
+  }
+
+  /** Cancels downloads of tiles nobody has asked for in a while (the view moved on), so new ones are not queued behind them. */
+  private dropStale(): void {
+    for (const t of [...this.tiles.values()]) {
+      if (t.state !== 0 || t.pinned || !t.img || this.frame - t.used < STALE_FRAMES) continue;
+      const img = t.img;
+      t.img = null;
+      t.state = 3;
+      this.tiles.delete(t.key); // asked for again later, it starts afresh
+      img.removeAttribute('src'); // aborts the request; decode() rejects, which settles `pending`
+    }
   }
 
   private upload(budgetMs: number): void {
@@ -299,11 +318,11 @@ export class GLSheets {
   preload(sheet: SheetInfo, m: Mat, pinBase = true): void {
     if (!this.ok) return;
     const base = baseLevel(sheet);
-    if (pinBase) this.eachCell(sheet, base, 0, 0, sheet.width, sheet.height, (c, r) => void this.tile(sheet, base, c, r, true, true));
+    if (pinBase) this.eachCell(sheet, base, 0, 0, sheet.width, sheet.height, (c, r) => void this.tile(sheet, base, c, r, true, true, true));
     const vis = this.visible(sheet, m);
     if (!vis) return;
     const lv = levelFor(sheet, Math.hypot(m[0], m[1]));
-    if (lv !== base) this.eachCell(sheet, lv, ...vis, (c, r) => void this.tile(sheet, lv, c, r, true));
+    if (lv !== base) this.eachCell(sheet, lv, ...vis, (c, r) => void this.tile(sheet, lv, c, r, true, false, true));
   }
 
   private visible(sheet: SheetInfo, m: Mat): [number, number, number, number] | null {
@@ -390,6 +409,7 @@ export class GLSheets {
     }
     this.W = W;
     this.H = H;
+    if ((this.frame & 15) === 0) this.dropStale();
     this.upload(5);
     gl.viewport(0, 0, W, H);
     gl.clearColor(1, 1, 1, 1);

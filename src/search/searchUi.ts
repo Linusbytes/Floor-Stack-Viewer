@@ -77,6 +77,11 @@ function ensureIndex(): Promise<void> {
   return R.loading;
 }
 
+/** Loads the text index in the background (idle time after start-up), so the first Ctrl+F answers at once. */
+export function prefetchSearch(): void {
+  if (R.deps && !R.index && !R.loading) void ensureIndex();
+}
+
 function run(): void {
   const d = R.deps;
   if (!d) return;

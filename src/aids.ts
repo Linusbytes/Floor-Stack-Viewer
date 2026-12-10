@@ -34,7 +34,7 @@ export function aidButtons(): HTMLElement {
     bDiff = el('button', { class: 'btn', title: 'Diff view: colour what differs between the focus level and its neighbour (D)', onclick: () => toggleDiff() }, 'Compare');
     b3d = el('button', { class: 'btn', title: '3D exploded view of the levels (V)', onclick: () => toggle3d() }, '3D');
     bLens = el('button', { class: 'btn', title: 'Spyglass lens: inside a circle at the cursor, another level alone and as drawn (L). Shift+L flips below/above, Alt+wheel resizes.', onclick: () => { toggleLens('lens'); refresh(); } }, 'Lens');
-    bSwipe = el('button', { class: 'btn', title: 'Swipe: a draggable divider with the focus level on the left and another level on the right (Y). Shift+Y flips below/above.', onclick: () => { toggleLens('swipe'); refresh(); } }, 'Swipe');
+    bSwipe = el('button', { class: 'btn', title: 'Swipe: a draggable divider with the focus level on the left and another level on the right (Y). Shift+S swaps upper / lower floor.', onclick: () => { toggleLens('swipe'); refresh(); } }, 'Swipe');
     group = el('div', { class: 'group aids' }, bCross, bDiff, bLens, bSwipe, b3d);
   }
   refresh();

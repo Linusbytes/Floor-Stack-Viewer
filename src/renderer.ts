@@ -10,6 +10,7 @@ import { drawToolOverlay } from './markup/tools.ts';
 import { drawSearchHits } from './search/searchUi.ts';
 import { SHARP_FROM, SharpPass, type SharpWant } from './sharp.ts';
 import { onThinLines, thinLines } from './lineWeights.ts';
+import { warmSheets } from './pdfdocs.ts';
 import {
   S,
   alignMat,
@@ -92,6 +93,9 @@ export class Renderer {
   private gl: GLSheets | null = null;
   private sharp: SharpPass | null = null;
   private sharpTimer = 0;
+  private sharpSig = '';
+  private warmTimer = 0;
+  private warmKey = '';
   private viewSig = '';
   private drawn: (SharpWant & { alpha: number })[] = [];
   private complete = true;
@@ -186,6 +190,7 @@ export class Renderer {
       this.hold = true;
       clearTimeout(this.preloadTimer);
       clearTimeout(this.sharpTimer);
+      this.sharpTimer = 0;
       this.sharp?.cancel();
       this.boost = Math.max(1, boost);
       if (!(await settle(timeoutMs)) && this.boost > 1) {
@@ -231,8 +236,16 @@ export class Renderer {
     if (!S.anim) {
       clearTimeout(this.preloadTimer);
       this.preloadTimer = window.setTimeout(() => this.preload(), 120);
-      clearTimeout(this.sharpTimer);
-      this.sharpTimer = window.setTimeout(() => this.sharpen(), 220);
+      // re-render from the PDFs once the view has been still for a moment; frames that only bring in
+      // tiles (view unchanged) do not push that moment back
+      if (this.viewSig !== this.sharpSig) {
+        this.sharpSig = this.viewSig;
+        clearTimeout(this.sharpTimer);
+        this.sharpTimer = window.setTimeout(() => this.runSharpen(), 130);
+      } else if (!this.sharpTimer) {
+        this.sharpTimer = window.setTimeout(() => this.runSharpen(), 60);
+      }
+      this.warmTimer ||= window.setTimeout(() => this.warm(), 400);
     }
   }
 
@@ -368,6 +381,22 @@ export class Renderer {
     this.complete = complete;
     this.drawn.sort((a, b) => b.alpha - a.alpha);
     this.ctx.drawImage(gl.canvas, 0, 0);
+  }
+
+  private runSharpen(): void {
+    this.sharpTimer = 0;
+    this.sharpen();
+  }
+
+  /** In idle time, opens the PDFs of the focus level and its ghosts, so the first zoom-in sharpens quickly. */
+  private warm(): void {
+    this.warmTimer = 0;
+    if (!this.sharp || view3dOn()) return;
+    const key = `${S.focus}|${S.settings.activeSets.join()}|${depthReach()}`;
+    if (key === this.warmKey) return;
+    this.warmKey = key;
+    const order = S.levels.map((_, i) => i).filter((i) => i === S.focus || isGhost(i)).sort((a, b) => Math.abs(a - S.focus) - Math.abs(b - S.focus));
+    warmSheets(S.base, order.flatMap((i) => sheetsAt(i)));
   }
 
   private sharpen(): void {

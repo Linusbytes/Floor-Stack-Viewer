@@ -519,7 +519,22 @@ export async function importAlignment(): Promise<void> {
   }
 }
 
-export async function fetchText(name: string): Promise<string | null> {
+const early = new Map<string, Promise<string | null>>();
+/** Starts reading project files at once, so start-up waits for one round trip instead of one per file. */
+export function prefetchText(names: string[]): void {
+  for (const n of names) if (!early.has(n)) early.set(n, readText(n));
+}
+
+export function fetchText(name: string): Promise<string | null> {
+  const p = early.get(name);
+  if (p) {
+    early.delete(name); // used once: later reads (reload, revert) go to the server again
+    return p;
+  }
+  return readText(name);
+}
+
+async function readText(name: string): Promise<string | null> {
   try {
     const res = await fetch(S.base + name, { cache: 'no-store' });
     if (!res.ok) return null;
