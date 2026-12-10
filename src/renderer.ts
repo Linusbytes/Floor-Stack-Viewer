@@ -355,6 +355,9 @@ export class Renderer {
       pdfUserBusy(900); // the view is moving: background PDF warm-up waits
     }
     gl.begin(this.canvas.width, this.canvas.height);
+    // line weights off: while zooming in, a hairline patch enlarged up to 2x stands in until the new one is
+    // ready (the tiles would bring the line weights back for that moment)
+    gl.minPatchRatio = thinLines() ? 0.5 : 0.985;
     this.drawn = [];
     let complete = true;
     const put = (sheet: SheetInfo, style: SheetStyle, clip: Clip = null) => {

@@ -81,6 +81,8 @@ interface Region {
 
 /** Margin rendered around the viewport (fraction of its size) so small pans stay sharp. */
 const MARGIN = 0.3;
+/** ... for the focus floor */
+const MARGIN_WIDE = 0.6;
 /** Above this many device px per sheet px the tiles are being enlarged and a patch is worth making. */
 export const SHARP_FROM = 1.02;
 const PATCH_BUDGET = 220e6; // bytes of patch textures kept
@@ -161,7 +163,15 @@ export class SharpPass {
     const cs = [toSheet(0, 0), toSheet(this.W, 0), toSheet(0, this.H), toSheet(this.W, this.H)];
     let x0 = Math.min(...cs.map((c) => c[0])), x1 = Math.max(...cs.map((c) => c[0]));
     let y0 = Math.min(...cs.map((c) => c[1])), y1 = Math.max(...cs.map((c) => c[1]));
-    const margin = this.opts.margin ?? MARGIN;
+    // what is around the view is rendered too, so a pan stays sharp; for the focus floor more of it. Rendering
+    // time hardly grows with the area (pdf.js walks the whole page either way); the margin shrinks, never the
+    // resolution, to fit maxPx (a patch below screen resolution would not be shown at all).
+    let margin = this.opts.margin ?? (always ? MARGIN_WIDE : MARGIN);
+    {
+      const full = (x1 - x0) * (y1 - y0) * scale0 * scale0;
+      const fit = (Math.sqrt(((this.opts.maxPx ?? MAX_PATCH_PX) * this.gl.memScale) / Math.max(1, full)) - 1) / 2;
+      margin = Math.max(0, Math.min(margin, fit));
+    }
     const mx = (x1 - x0) * margin, my = (y1 - y0) * margin;
     x0 = Math.max(0, Math.floor(x0 - mx));
     y0 = Math.max(0, Math.floor(y0 - my));

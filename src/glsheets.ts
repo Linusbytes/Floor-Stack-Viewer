@@ -74,8 +74,10 @@ uniform vec3 uM0;        // sheet px -> device px, row 0: a c e
 uniform vec3 uM1;        // row 1: b d f
 uniform vec2 uView;      // canvas size, device px
 varying vec2 vUv;
+varying vec2 vSheet;
 void main() {
   vec2 p = uRect.xy + aPos * uRect.zw;
+  vSheet = p;
   vec2 d = vec2(dot(uM0, vec3(p, 1.0)), dot(uM1, vec3(p, 1.0)));
   vUv = uUv.xy + aPos * uUv.zw;
   gl_Position = vec4(d.x / uView.x * 2.0 - 1.0, 1.0 - d.y / uView.y * 2.0, 0.0, 1.0);
@@ -92,8 +94,11 @@ uniform float uHalf;
 uniform float uSolid;     // 1: plain white (used to blank a region)
 uniform vec4 uClip;       // mode, x, y, r   (device px, origin top-left)
 uniform vec2 uView;
+uniform vec4 uHole;       // x0, y0, x1, y1 sheet px: left out (a sharp patch covers it); x1 <= x0 = none
 varying vec2 vUv;
+varying vec2 vSheet;
 void main() {
+  if (uHole.z > uHole.x && vSheet.x >= uHole.x && vSheet.x < uHole.z && vSheet.y >= uHole.y && vSheet.y < uHole.w) discard;
   if (uClip.x > 0.5) {
     vec2 f = vec2(gl_FragCoord.x, uView.y - gl_FragCoord.y);
     if (uClip.x < 1.5) { if (distance(f, uClip.yz) > uClip.w) discard; }
@@ -196,7 +201,7 @@ export class GLSheets {
       return;
     }
     gl.useProgram(this.prog);
-    for (const name of ['uRect', 'uUv', 'uM0', 'uM1', 'uView', 'uTex', 'uTint', 'uAlpha', 'uTintAmt', 'uFilter', 'uHalf', 'uSolid', 'uClip']) {
+    for (const name of ['uRect', 'uUv', 'uM0', 'uM1', 'uView', 'uTex', 'uTint', 'uAlpha', 'uTintAmt', 'uFilter', 'uHalf', 'uSolid', 'uClip', 'uHole']) {
       this.u[name] = gl.getUniformLocation(this.prog, name);
     }
     const buf = gl.createBuffer();
@@ -395,9 +400,23 @@ export class GLSheets {
     for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) fn(c, r);
   }
 
-  private patchFor(sheet: SheetInfo, vis: [number, number, number, number], scale: number): Patch | null {
+  /**
+   * Lowest patch resolution, as a fraction of the screen's, still drawn while a better one is made. Normally a
+   * patch is only shown at full resolution (tiles are as good otherwise); with line weights off the tiles show
+   * the line weights, so a slightly enlarged hairline patch is the better stand-in (renderer sets this).
+   */
+  minPatchRatio = 0.985;
+
+  /** The sheet's patch if its resolution suits `scale` (whether or not it covers the whole view). */
+  private patchAt(sheet: SheetInfo, scale: number): Patch | null {
     const p = this.patches.get(sheet.id);
-    if (!p || p.scale < scale * 0.985 || (!this.gl2 && p.scale > scale * 2.2)) return null;
+    if (!p || p.scale < scale * this.minPatchRatio || (!this.gl2 && p.scale > scale * 2.2)) return null;
+    return p;
+  }
+
+  private patchFor(sheet: SheetInfo, vis: [number, number, number, number], scale: number): Patch | null {
+    const p = this.patchAt(sheet, scale);
+    if (!p) return null;
     const eps = 0.5 / scale;
     return vis[0] < p.x - eps || vis[1] < p.y - eps || vis[2] > p.x + p.w + eps || vis[3] > p.y + p.h + eps ? null : p;
   }
@@ -497,6 +516,7 @@ export class GLSheets {
     const gl = this.gl!;
     gl.disable(gl.BLEND);
     this.setClip(clip);
+    gl.uniform4f(this.u.uHole, 0, 0, 0, 0);
     gl.uniform1f(this.u.uSolid, 1);
     gl.uniform3f(this.u.uM0, 1, 0, 0);
     gl.uniform3f(this.u.uM1, 0, 1, 0);
@@ -523,15 +543,26 @@ export class GLSheets {
     gl.uniform3f(this.u.uM1, m[1], m[3], m[5]);
 
     const scale = Math.hypot(m[0], m[1]);
-    const patch = this.patchFor(sheet, vis, scale);
-    if (patch) {
-      patch.used = this.frame;
-      gl.bindTexture(gl.TEXTURE_2D, patch.tex);
-      gl.uniform4f(this.u.uRect, patch.x, patch.y, patch.w, patch.h);
+    gl.uniform4f(this.u.uHole, 0, 0, 0, 0);
+    const drawPatch = (p: Patch) => {
+      p.used = this.frame;
+      gl.uniform4f(this.u.uHole, 0, 0, 0, 0);
+      gl.bindTexture(gl.TEXTURE_2D, p.tex);
+      gl.uniform4f(this.u.uRect, p.x, p.y, p.w, p.h);
       gl.uniform4f(this.u.uUv, 0, 0, 1, 1);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    };
+    const patch = this.patchFor(sheet, vis, scale);
+    if (patch) {
+      drawPatch(patch);
       return true;
     }
+    // A patch that covers only part of the view (the view was panned past it): it keeps its part, and the
+    // tiles fill in only the rest, instead of the whole sheet falling back to the tiles until a new patch is made.
+    let part = this.patchAt(sheet, scale);
+    if (part && (part.x >= vis[2] || part.y >= vis[3] || part.x + part.w <= vis[0] || part.y + part.h <= vis[1])) part = null;
+    const hole = part ? [part.x, part.y, part.x + part.w, part.y + part.h] : null;
+    if (hole) gl.uniform4f(this.u.uHole, hole[0], hole[1], hole[2], hole[3]);
 
     const lv = levelFor(sheet, scale);
     const base = baseLevel(sheet);
@@ -542,6 +573,8 @@ export class GLSheets {
     const lh = Math.ceil(sheet.height / s);
     let complete = true;
     this.eachCell(sheet, lv, ...vis, (c, r) => {
+      // a tile wholly under the patch is not needed
+      if (hole && c * ts * s >= hole[0] && r * ts * s >= hole[1] && Math.min((c + 1) * ts, lw) * s <= hole[2] && Math.min((r + 1) * ts, lh) * s <= hole[3]) return;
       this.usedThisFrame++;
       let t = this.tile(sheet, lv, c, r, true, lv === base);
       let ulv = lv;
@@ -575,6 +608,7 @@ export class GLSheets {
       gl.uniform4f(this.u.uUv, (x0 / us - ox) / t.w, (y0 / us - oy) / t.h, (x1 - x0) / us / t.w, (y1 - y0) / us / t.h);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     });
+    if (part) drawPatch(part);
     return complete;
   }
 
