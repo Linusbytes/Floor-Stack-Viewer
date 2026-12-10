@@ -2,7 +2,7 @@
 //   node tools/core-check.mjs [url] [outDir]
 // Needs the app running (npm run dev, or start.bat). Writes core-check.json and screenshot.png.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,8 +20,9 @@ if (!exe) throw new Error('No Chrome or Edge found (set CHROME)');
 const port = 9300 + Math.floor(Math.random() * 500);
 const chrome = spawn(exe, [
   '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'fsv-chrome-'))}`,
-  '--force-device-scale-factor=1.25', '--window-size=1534,860', '--no-first-run', '--enable-unsafe-swiftshader', '--hide-scrollbars', 'about:blank',
-], { stdio: 'ignore' });
+  '--force-device-scale-factor=1.25', `--window-size=${process.env.FSV_WIN ?? '1534,860'}`, '--no-first-run', '--enable-unsafe-swiftshader', '--hide-scrollbars',
+  ...(process.env.FSV_CHROME_LOG ? ['--enable-logging', `--log-file=${process.env.FSV_CHROME_LOG}.all`, `--v=${process.env.FSV_CHROME_V ?? 0}`] : []), 'about:blank',
+], { stdio: process.env.FSV_CHROME_LOG ? ['ignore', 'ignore', openSync(process.env.FSV_CHROME_LOG, 'w')] : 'ignore' }); // FSV_CHROME_LOG=file: Chrome's own log (GPU process messages)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Runs in the page. Every check is { ok, ...evidence }. */
@@ -78,7 +79,7 @@ const pageCheck = async () => {
   key('1'); w.digit = S.focus;
   A.setFocus(3, false);
   w.ok = w.notchUp === 1 && w.notchBack === 0 && w.ctrlZooms && w.rail === 1 && w.pgUp === 1 && w.bracket === 0 && w.digit === 0 && Object.values(w.chrome).every(Boolean);
-  out.wheel = w;
+  out.wheel = w;  (out.times ??= {}).wheel = Math.round(performance.now());
 
   // 3 depth window
   const d = {};
@@ -97,7 +98,7 @@ const pageCheck = async () => {
   A.setDepth({ above: 1, below: 1 }); d.rangeAgain = S.settings.pickedLevels === null;
   const n = S.levels.length;
   d.ok = d.u + '' === '2,1' && d.shiftJ + '' === '2,0' && d.railTop === String(n - 5) && d.railBottom === String(n - 3) && d.travels + '' === '2,0' && d.zero + '' === '0,0' && d.ghostsOff && d.rangeAgain;
-  out.depth = d;
+  out.depth = d;  (out.times ??= {}).depth = Math.round(performance.now());
 
   // 4 opacity
   const o = {};
@@ -107,7 +108,7 @@ const pageCheck = async () => {
   o.ghostCell = document.querySelector('.cell.ghost')?.style.getPropertyValue('--ghost');
   o.levelRows = document.querySelectorAll('.levels tbody tr').length;
   o.ok = o.cycle === 0.35 && !!o.ghostCell && o.levelRows === n;
-  out.opacity = o;
+  out.opacity = o;  (out.times ??= {}).opacity = Math.round(performance.now());
 
   // 5 minimap
   const mm = document.getElementById('minimap');
@@ -126,7 +127,7 @@ const pageCheck = async () => {
   }
   m.badge = !!document.getElementById('where')?.textContent.includes(S.levels[3]);
   m.ok = !!mm && m.inside && m.collapses && m.restores && m.wheelZooms && m.badge;
-  out.minimap = m;
+  out.minimap = m;  (out.times ??= {}).minimap = Math.round(performance.now());
 
   // 6 risers and the register
   const r6 = {};
@@ -143,7 +144,7 @@ const pageCheck = async () => {
   r6.undone = S.risers.length === n0;
   A.setMode('edit');
   r6.ok = r6.added === 1 && r6.hit && r6.undone && r6.panel && S.mode === 'view';
-  out.risers = r6;
+  out.risers = r6;  (out.times ??= {}).risers = Math.round(performance.now());
 
   // 8 performance
   const p = {};
@@ -162,6 +163,7 @@ const pageCheck = async () => {
   renderer.request = request;
   p.idleFrames = renderer.frames - f0;
   if (p.idleFrames) p.idleBy = asked;
+  p.t = Math.round(performance.now());
   document.querySelector('#tabstrip .rtab[data-id=stack]')?.click(); // the ghost opacity slider is on the Stack tab
   await raf();
   const slider = document.querySelector('[data-ghost-opacity], #p-display input[type=range]');
@@ -204,6 +206,9 @@ const pageCheck = async () => {
   }
   tabs[0]?.click();
   p.ok = p.idleFrames <= 1 && p.slider && p.tabSwitchResizes === 0;
+  p.contextLost = window.__ctxLost ?? [];
+  // a lost graphics context is a failure in its own right: the plan falls back to tiles and keeps less on the GPU
+  p.ok = p.ok && p.contextLost.length === 0;
   out.perf = p;
   A.setDepth({ above: 1, below: 1 });
   await sleep(600);
@@ -229,15 +234,19 @@ try {
     const msg = JSON.parse(ev.data);
     if (msg.id && waiting.has(msg.id)) { waiting.get(msg.id)(msg); waiting.delete(msg.id); }
     if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
+    if (process.env.FSV_LOG && (msg.method === 'Runtime.consoleAPICalled' || msg.method === 'Log.entryAdded')) console.log('LOG', Math.round(msg.params.timestamp ?? msg.params.entry?.timestamp ?? 0) % 100000, msg.params.type ?? msg.params.entry?.level, (msg.params.args?.map((a) => a.value ?? a.description).join(' ') ?? msg.params.entry?.text ?? '').slice(0, 300));
     if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
   };
   const send = (method, params = {}) => new Promise((res) => { waiting.set(++id, res); ws.send(JSON.stringify({ id, method, params })); });
   await send('Runtime.enable');
   await send('Page.enable');
+  if (process.env.FSV_LOG) await send('Log.enable');
+  // count graphics context losses (headless software GL drops contexts now and then; the app recovers, but it skews the timings)
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__ctxLost = []; { const add = HTMLCanvasElement.prototype.addEventListener; HTMLCanvasElement.prototype.addEventListener = function (type, fn, o) { if ((type === 'webglcontextlost' || type === 'contextlost') && !this.__counted) { this.__counted = true; add.call(this, 'webglcontextlost', () => window.__ctxLost.push(['webgl', Math.round(performance.now())])); add.call(this, 'contextlost', () => window.__ctxLost.push(['2d', Math.round(performance.now())])); } return add.call(this, type, fn, o); }; }` });
   await send('Page.navigate', { url });
   await sleep(1500);
   const extra = process.env.FSV_EVAL; // optional: JS run before the screenshot (e.g. open a tab)
-  const res = await send('Runtime.evaluate', { expression: `(${pageCheck})()`, awaitPromise: true, returnByValue: true });
+  const res = await send('Runtime.evaluate', { expression: process.env.FSV_IDLE ? `(async () => { ${process.env.FSV_PRE ?? ''}; await new Promise((r) => setTimeout(r, ${+process.env.FSV_IDLE})); return { idle: JSON.stringify(window.__ctxLost) }; })()` : `(${pageCheck})()`, awaitPromise: true, returnByValue: true });
   const out = res.result?.result?.value ?? { fatal: JSON.stringify(res.result?.exceptionDetails ?? res) };
   if (extra) { await send('Runtime.evaluate', { expression: extra, awaitPromise: true }); await sleep(800); }
   // optional: a scenario module driven with real mouse and key input (FSV_SCENARIO=path.mjs)
