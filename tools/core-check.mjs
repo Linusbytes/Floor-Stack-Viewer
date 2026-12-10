@@ -150,6 +150,8 @@ const pageCheck = async () => {
   const f0 = renderer.frames;
   await sleep(1000);
   p.idleFrames = renderer.frames - f0;
+  document.querySelector('#tabstrip .rtab[data-id=stack]')?.click(); // the ghost opacity slider is on the Stack tab
+  await raf();
   const slider = document.querySelector('[data-ghost-opacity], #p-display input[type=range]');
   const times = [];
   let t = performance.now();
@@ -177,7 +179,7 @@ const pageCheck = async () => {
     }
     steps.push(+worst.toFixed(1));
   }
-  p.levelStepWorstFrame = Math.max(...steps);
+  p.levelStepWorstFrame = { median: [...steps].sort((a, b) => a - b)[4], max: Math.max(...steps) };
   // the stage must not resize when ribbon tabs change
   const tabs = [...document.querySelectorAll('#tabstrip .rtab')];
   p.tabs = tabs.length;

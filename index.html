@@ -8,15 +8,20 @@
   </head>
   <body>
     <div id="app">
-      <header id="topbar"></header>
+      <header id="titlebar"></header>
+      <div id="tabstrip" role="tablist" aria-label="Ribbon tabs"></div>
+      <div id="ribbon-body"></div>
       <div id="ribbon" role="toolbar" aria-label="Comment tools"></div>
       <nav id="rail" aria-label="Levels"></nav>
-      <main id="stage">
-        <canvas id="view"></canvas>
-        <div id="hud-level"></div>
-        <div id="status">Loading…</div>
-        <div id="toast" role="status"></div>
-      </main>
+      <div id="center">
+        <div id="doctabs" role="toolbar" aria-label="Sheet sets"></div>
+        <main id="stage">
+          <canvas id="view"></canvas>
+          <div id="hud-level"></div>
+          <div id="toast" role="status"></div>
+        </main>
+        <footer id="statusbar"><div id="status">Loading…</div></footer>
+      </div>
       <aside id="side">
         <div id="side-stack" class="pane"></div>
         <div id="side-comments" class="pane" hidden></div>
@@ -43,6 +48,7 @@
           <tr><th>L</th><td>Spyglass lens at the cursor showing another level alone; Shift+L flips below/above, Alt+wheel resizes</td></tr>
           <tr><th>Y</th><td>Swipe: drag the divider, focus level left, the other level right; Shift+S (or Shift+Y) swaps upper / lower floor</td></tr>
           <tr><th>S / Shift+S</th><td>Snapshot of the view to the clipboard / drag a region first (▾ on the camera: PNG, PDF); while swiping, Shift+S swaps the floor</td></tr>
+          <tr><th>Ctrl+F1</th><td>Collapse / expand the ribbon (or double-click a tab)</td></tr>
           <tr><th>Ctrl+5</th><td>Line weights on / off (hairlines, as in PDF-XChange)</td></tr>
           <tr><th>Shift+drag</th><td>Select markups in a box (Ctrl+drag adds to the selection; Shift+click adds one)</td></tr>
           <tr><th>Ctrl+Alt+C / V</th><td>Copy a markup's formatting / apply it to the selected markups</td></tr>

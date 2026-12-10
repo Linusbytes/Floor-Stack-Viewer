@@ -45,6 +45,8 @@ import { localLog } from './local/localsheets.ts';
 import { prefetchSheetFrame, snapSheetFrame } from './markup/snap.ts';
 import { apply, invert } from './affine.ts';
 import { compareId } from './state.ts';
+import { applySavedTheme, initShell } from './shell/shell.ts';
+import { registerTabs } from './shell/tabs.ts';
 
 interface Local {
   base: string;
@@ -150,7 +152,9 @@ async function boot(): Promise<void> {
   initLens(canvas, () => renderer.request()); // spyglass lens, swipe
   initOrient(canvas); // floor badge and colour legend, locator, scale bar
   initMarkupUi(renderer, canvas); // markup tools, comment list, issues, search, snapshot
-  initLineWeights(document.getElementById('side')); // Ctrl+5 hairlines, small toggle at the foot of the side bar
+  initLineWeights(null); // Ctrl+5 hairlines (the toggle is on the View tab)
+  registerTabs();
+  initShell(canvas); // title bar, ribbon, sheet-set tabs, status bar
   renderer.request();
   if (stale) toast('The project files changed on disk, so they replaced older unsaved local edits.');
   (window as any).fsv = { S, A, renderer, Notes, MK, addDrawings, autoAlign, snapAlign, localLog }; // for debugging from the console
@@ -668,6 +672,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
   document.getElementById('help')!.addEventListener('click', (e) => (e.currentTarget as HTMLElement).classList.remove('show'));
 }
 
+applySavedTheme();
 boot().catch((err) => {
   console.error(err);
   document.getElementById('status')!.textContent = `Failed to start: ${err.message}`;

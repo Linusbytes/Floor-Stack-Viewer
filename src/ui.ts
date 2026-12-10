@@ -1,10 +1,9 @@
 import * as A from './actions.ts';
-import { aidButtons, aidStatus } from './aids.ts';
+import { aidStatus } from './aids.ts';
 import { thinLines } from './lineWeights.ts';
 import { notesPanels, statusHint } from './notesUi.ts';
 import { updateRail as drawRail } from './rail.ts';
 import { FIELDS } from './register.ts';
-import { snapshot } from './snapshot.ts';
 import { toolStatus } from './markup/tools.ts';
 import { autoAlign, snapAlign } from './align/auto.ts';
 import { localRecords, removeLocalSheet } from './local/project.ts';
@@ -86,122 +85,11 @@ on('toast', (msg: string) => {
   toastTimer = window.setTimeout(() => el.classList.remove('show'), 3200);
 });
 
-// ---------------------------------------------------------------- top bar
-function renderTopbar(): void {
-  const st = S.settings;
-  $('topbar').replaceChildren(
-    h('div', { class: 'title' }, 'Floor Stack Viewer', h('span', { class: 'sub' }, S.project.name)),
-    h(
-      'div',
-      { class: 'group' },
-      btn('View', () => A.setMode('view'), { active: S.mode === 'view', title: 'Browse the stack (Esc)' }),
-      btn('Edit risers', () => A.setMode('edit'), { active: S.mode === 'edit', title: 'Add, move and edit register entries (E)' }),
-      btn('Align', () => A.setMode('align'), { active: S.mode === 'align', title: 'Align sheets to the shared grid (A)' }),
-    ),
-    h(
-      'div',
-      { class: 'group sets' },
-      ...S.project.sets.map((set) =>
-        check(set.name, st.activeSets.includes(set.id), (v) => {
-          st.activeSets = S.project.sets.map((s) => s.id).filter((id) => (id === set.id ? v : st.activeSets.includes(id)));
-          if (S.mode === 'align') A.pickAlignSheet();
-          saveSettings();
-          emit('render', 'panels', 'rail');
-        }),
-      ),
-    ),
-    h('div', { class: 'group' },
-      h('button', { class: 'btn add-dwg', onclick: () => void addDrawings(undefined, { asComments: (fs) => void importMarkups(fs) }), title: 'Add drawings: PDFs or pictures from this computer (Ctrl+O). You can also drop them on the plan. They stay in this browser.' }, '＋')),
-    aidButtons(), // Crosshair, Diff, 3D
-    h('div', { class: 'spacer' }),
-    h(
-      'div',
-      { class: 'group' },
-      btn('Fit', A.fitView, { title: 'Fit the sheet to the window (F)' }),
-      btn('100%', A.setZoom100, { title: 'One sheet pixel per screen pixel' }),
-      btn('PNG', () => void snapshot('png'), { title: 'Save the current view as a PNG with the stamp strip' }),
-      btn('PDF', () => void snapshot('pdf'), { title: 'Save the current view as a PDF with the stamp strip (P)' }),
-      btn('?', () => $('help').classList.toggle('show'), { title: 'Keyboard and mouse help' }),
-    ),
-  );
-}
-
 // ---------------------------------------------------------------- level rail
 function updateRail(): void {
   drawRail(); // rail.ts: level cells, the two-handled depth window, presets
-  syncDepthRows();
   $('hud-level').textContent = S.mode === 'align' ? `${S.levels[S.focus]} · ${S.alignSheet ?? 'no sheet'}` : S.levels[S.focus];
 }
-// ---------------------------------------------------------------- display
-/** One side of the depth window as a precise value (the rail has the handles). */
-function depthRow(label: string, key: 'depthAbove' | 'depthBelow'): HTMLElement {
-  const st = S.settings;
-  const n = S.levels.length;
-  const out = h('output', null, String(st[key]));
-  return h('label', { class: 'row' }, label,
-    h('input', {
-      type: 'range', min: 0, max: n - 1, value: st[key], 'data-depth': key,
-      oninput: (e: Event) => {
-        const v = Number((e.target as HTMLInputElement).value);
-        A.setDepth({ above: st.depthAbove, below: st.depthBelow, [key === 'depthAbove' ? 'above' : 'below']: v });
-        out.textContent = String(st[key]);
-      },
-    }),
-    out);
-}
-
-/** Keeps the two precise sliders and ghost toggle in step when the window is changed on the rail or by key. */
-function syncDepthRows(): void {
-  document.querySelectorAll<HTMLInputElement>('input[data-depth]').forEach((input) => {
-    const v = String(S.settings[input.dataset.depth as 'depthAbove' | 'depthBelow']);
-    if (input.value !== v && document.activeElement !== input) input.value = v;
-    const out = input.nextElementSibling;
-    if (out && out.textContent !== v) out.textContent = v;
-  });
-  const ghostsOn = document.querySelector<HTMLInputElement>('input[data-ghosts-on]');
-  if (ghostsOn) ghostsOn.checked = S.settings.ghostsOn;
-}
-function renderDisplay(): HTMLElement {
-  const st = S.settings;
-  const opLabel = h('output', null, pct(st.ghostOpacity));
-  return h(
-    'details',
-    { open: true, id: 'p-display' },
-    h('summary', null, 'Stack display'),
-    h(
-      'label',
-      { class: 'row' },
-      'Ghost opacity',
-      h('input', {
-        type: 'range', min: 0, max: 100, value: Math.round(st.ghostOpacity * 100),
-        oninput: (e: Event) => {
-          st.ghostOpacity = Number((e.target as HTMLInputElement).value) / 100;
-          opLabel.textContent = pct(st.ghostOpacity);
-          saveSettings();
-          emit('render', 'rail');
-        },
-      }),
-      opLabel,
-    ),
-    depthRow('Floors above', 'depthAbove'),
-    depthRow('Floors below', 'depthBelow'),
-    st.pickedLevels !== null
-      ? h('div', { class: 'picked-bar' },
-          h('span', null, `Picked: ${[...new Set([...st.pickedLevels, S.focus])].sort((a, b) => a - b).map((i) => S.levels[i]).join(', ')}`),
-          h('button', { class: 'btn mini', onclick: () => A.clearPickedLevels(), title: 'Return to contiguous Floors above / below range' }, 'Use range'))
-      : h('p', { class: 'hint' }, 'Ctrl+click floors (or their top-right dot) on the rail to pick non-adjacent floors (e.g. L1 + L6).'),
-    (() => {
-      const lbl = check('Ghost levels on (G)', st.ghostsOn, () => A.toggleGhosts());
-      lbl.querySelector('input')!.dataset.ghostsOn = '1';
-      return lbl;
-    })(),
-    check('Wheel up moves up the building', st.wheelInverted, (v) => {
-      st.wheelInverted = v;
-      saveSettings();
-    }, 'Default: wheel up moves down the building'),
-  );
-}
-
 // ---------------------------------------------------------------- levels
 function renderLevels(): HTMLElement {
   const rows = S.levels
@@ -400,7 +288,7 @@ function renderAlign(): void {
   if (S.mode === 'align') {
     const id = S.alignSheet;
     const here = sheetsAt(S.focus);
-    if (!id) kids.push(h('p', { class: 'warn' }, 'No visible sheet on this level. Turn on a sheet set in the top bar.'));
+    if (!id) kids.push(h('p', { class: 'warn' }, 'No visible sheet on this level. Turn on a sheet set in the tabs above the plan.'));
     else {
       const al = getAlign(id);
       const res = residual(id);
@@ -546,13 +434,12 @@ function renderPanels(): void {
   const scroll = side.scrollTop;
   const riser = h('details', { open: true, id: 'p-riser' }, h('summary', null, 'Riser'), h('div', { id: 'p-riser-body' }));
   const align = h('details', { open: S.mode === 'align', id: 'p-align' }, h('summary', null, 'Alignment'), h('div', { id: 'p-align-body' }));
-  side.replaceChildren(renderDisplay(), renderLevels(), renderServices(), riser, ...notesPanels(), renderRegister(), renderDrawings(), align);
+  side.replaceChildren(renderLevels(), renderServices(), riser, ...notesPanels(), renderRegister(), renderDrawings(), align);
   side.querySelectorAll('details').forEach((d) => {
     if (openState.has(d.id) && !(d.id === 'p-align' && S.mode === 'align')) d.open = openState.get(d.id)!;
   });
   renderRiser();
   renderAlign();
-  renderTopbar();
   side.scrollTop = scroll;
   document.body.dataset.mode = S.mode;
 }
