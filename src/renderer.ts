@@ -307,7 +307,8 @@ export class Renderer {
       return;
     }
 
-    if (this.gl?.alive()) {
+    const viaGL = !!this.gl?.alive();
+    if (viaGL) {
       this.drawGL();
     } else if (S.mode === 'align') {
       const active = sheetById(S.alignSheet);
@@ -327,6 +328,7 @@ export class Renderer {
         for (const sheet of sheetsAt(i)) this.drawSheet(sheet, alpha, null, 0);
       }
     }
+    if (!viaGL && S.mode !== 'align') this.drawLens2d();
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.globalAlpha = 1;
@@ -342,7 +344,7 @@ export class Renderer {
       drawSearchHits(ctx, this, S.levels[Math.round(S.focusPos)]);
       drawToolOverlay(ctx, this); // the markup being drawn, snap marker
     }
-    if (this.gl?.ok) drawLensOverlay(ctx, this.width, this.height);
+    drawLensOverlay(ctx, this.width, this.height); // circle / divider and labels (both drawing paths)
     ctx.globalAlpha = 1;
     drawCrosshair(ctx, this.width, this.height, (p) => this.toScreen(p));
     this.trimLayers();
@@ -537,6 +539,31 @@ export class Renderer {
   }
 
   private diffLayer: LayerFn = (sheet, tint, tag) => this.layer(sheet, tint, tag)?.canvas ?? null;
+
+  /**
+   * Lens / swipe without WebGL (none on this machine, or the GPU dropped it): the lens level alone and as
+   * drawn, on white, inside the circle or right of the divider; the same picture the WebGL path makes.
+   */
+  private drawLens2d(): void {
+    const clip = lensClip(this.width, this.height, this.dpr);
+    const li = lensLevel();
+    if (!clip || li < 0) return;
+    const ctx = this.ctx;
+    const W = this.canvas.width, H = this.canvas.height;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.beginPath();
+    if (clip.kind === 'circle') ctx.arc(clip.x, clip.y, clip.r, 0, Math.PI * 2);
+    else if (clip.kind === 'right') ctx.rect(clip.x, 0, Math.max(0, W - clip.x), H);
+    else ctx.rect(0, 0, clip.x, H);
+    ctx.clip();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    for (const sheet of sheetsAt(li)) this.drawSheet(sheet, 1, null, 0);
+    ctx.restore();
+  }
 
   private drawSheet(sheet: SheetInfo, alpha: number, tint: string | null, tintAmt: number): void {
     const ctx = this.ctx;

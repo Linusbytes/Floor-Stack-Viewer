@@ -127,7 +127,8 @@ function rgb(hex: string): [number, number, number] {
 }
 
 export class GLSheets {
-  readonly canvas: HTMLCanvasElement;
+  /** the WebGL canvas (replaced by a new one if a lost context is not handed back) */
+  canvas: HTMLCanvasElement;
   /** false when WebGL is not available (the renderer then uses its 2D path) */
   ok = false;
   /** increases whenever a tile or patch becomes drawable */
@@ -154,11 +155,20 @@ export class GLSheets {
   private W = 1;
   private H = 1;
 
+  private retryTimer = 0;
+  private retries = 0;
+
   constructor(baseUrl: string, onLoad: () => void) {
     this.baseUrl = baseUrl;
     this.onLoad = onLoad;
-    this.canvas = document.createElement('canvas');
-    this.canvas.addEventListener('webglcontextlost', (e) => {
+    this.canvas = this.newCanvas();
+    this.init();
+  }
+
+  private newCanvas(): HTMLCanvasElement {
+    const c = document.createElement('canvas');
+    c.addEventListener('webglcontextlost', (e) => {
+      if (c !== this.canvas) return;
       // The GPU dropped the context (out of memory, driver reset). Ask for it back, draw with the 2D path
       // meanwhile (at once: a lost context's picture is black), and keep less on the GPU from now on.
       e.preventDefault();
@@ -166,14 +176,34 @@ export class GLSheets {
       this.forget();
       this.memScale = Math.max(MEM_FLOOR, this.memScale * 0.6);
       console.warn(`WebGL compositor: context lost; drawing without it until it is back, then keeping less in GPU memory (x${this.memScale.toFixed(2)})`);
+      // the browser does not always hand the context back: then a fresh one is opened on a new canvas
+      clearTimeout(this.retryTimer);
+      this.retryTimer = window.setTimeout(() => this.reopen(), 2500);
       this.onLoad();
     });
-    this.canvas.addEventListener('webglcontextrestored', () => {
+    c.addEventListener('webglcontextrestored', () => {
+      if (c !== this.canvas) return;
+      clearTimeout(this.retryTimer);
       this.init();
       this.gen++;
       this.onLoad();
     });
+    return c;
+  }
+
+  /** The lost context did not come back: a new canvas and context (a few tries; the 2D path draws meanwhile). */
+  private reopen(): void {
+    if (this.ok || this.retries >= 3) return;
+    this.retries++;
+    this.gl = null;
+    this.prog = null;
+    this.canvas = this.newCanvas();
     this.init();
+    if (this.ok) {
+      console.warn('WebGL compositor: reopened on a new canvas');
+      this.gen++;
+      this.onLoad();
+    } else this.retryTimer = window.setTimeout(() => this.reopen(), 5000);
   }
 
   private init(): void {
