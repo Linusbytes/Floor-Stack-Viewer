@@ -31,8 +31,8 @@ Every sheet is drawn into one shared building coordinate space through its own t
 - `src/state.ts:377-383` `getAlign`, `alignMat`: one similarity transform per sheet.
 - `src/renderer.ts:290` `viewMat`; `src/renderer.ts:371` `put()` multiplies view × sheet alignment.
 - `src/actions.ts:68-107` `zoomAt`, `panBy`, `fitView`, `setZoom100`: one `S.view` for all levels.
-- `src/main.ts:99-120` loads `alignment.json`, or newer local edits made on top of the same file.
-- Alignment mode (`A`): `src/actions.ts:397-635`, panel in `src/ui.ts:393` `renderAlign`.
+- `src/main.ts` `boot()` loads `alignment.json`, or newer local edits made on top of the same file.
+- Alignment mode (`A`): `src/actions.ts:397-635`, panel in `src/ui.ts` `renderAlign`.
 
 Check
 1. Zoom into a column grid intersection on L4. Step to L5 and L3 (wheel). The grid lines of the
@@ -43,12 +43,12 @@ Check
 
 ## 2. Wheel changes level
 
-- `src/main.ts:334-363` wheel handler on the canvas: one mouse notch (|deltaY| ≥ 50) is exactly one
+- `src/main.ts` `bindInput()` wheel handler on the canvas: one mouse notch (|deltaY| ≥ 50) is exactly one
   level; trackpad travel is one level per 60 px; Ctrl / pinch zooms at the cursor instead.
 - `src/rail.ts:149-153` the same on the level rail.
 - `src/actions.ts:46-64` `setFocus`, `stepLevel`; 150 ms cross-fade `src/renderer.ts:42,248-258`.
-- `S.settings.wheelInverted` reverses the direction (`src/ui.ts:198`).
-- Keys: PgUp / PgDn, `]` / `[`, `1`–`9`, `N` (`src/main.ts:641-643`, `src/orient.ts:119`).
+- `S.settings.wheelInverted` reverses the direction (File › Settings › "Wheel up moves up the building", `src/shell/shell.ts` `fileMenu`).
+- Keys: PgUp / PgDn, `]` / `[`, `1`–`9`, `N` (`src/main.ts` keydown handler, `src/orient.ts`).
 
 Check
 1. One wheel notch over the plan = one level, with a short cross-fade. The badge flashes.
@@ -66,9 +66,9 @@ Check
 - `src/actions.ts:109-190` `toggleGhosts`, `setDepth`, `togglePickLevel`, `clearPickedLevels`,
   `nudgeDepth`, `depthPreset`, `cycleDepthPreset`, `cycleOpacity`.
 - Controls today: the two handles, track and presets on the rail (`src/rail.ts:74-146`); the
-  "Floors above / Floors below" sliders and "Ghost levels on" (`src/ui.ts:137-203`);
-  keys `U` `J` (Shift = fewer), `W`, `0`, `G`, `O` (`src/main.ts:644-649`).
-- `src/ui.ts:154` `syncDepthRows` keeps the sliders in step with the rail and the keys.
+  "Floors above / Floors below" sliders and "Ghost levels on" (ribbon: Stack › Depth Window, `src/shell/tabs.ts`);
+  keys `U` `J` (Shift = fewer), `W`, `0`, `G`, `O` (`src/main.ts` keydown handler).
+- The ribbon sliders are `live()` controls (`src/shell/kit.ts`) refreshed by `schedule()` in `src/shell/shell.ts`, at most once per frame, so they stay in step with the rail and the keys.
 
 Check
 1. Drag the top rail handle up two floors: two floors above show, below unchanged. Same for the
@@ -83,9 +83,9 @@ Check
 ## 4. Per-layer opacity and tint
 
 - Per level: `LevelSettings { visible, opacity, tint, locked }` (`src/state.ts:9-14`), edited in the
-  *Levels* table (`src/ui.ts:206` `renderLevels`: Show, Opacity, Lock).
+  *Levels* table (`src/ui.ts` `renderLevels`: Show, Opacity, Lock).
 - Ghost opacity (all ghosts) and its fall-off with distance: `src/state.ts:302-357` `ghostBase`,
-  `levelOpacity`, `settledOpacity`; `GHOST_FALLOFF = 0.6`. Slider in `src/ui.ts:164`; `O` cycles
+  `levelOpacity`, `settledOpacity`; `GHOST_FALLOFF = 0.6`. Slider on Stack › Depth Window (`src/shell/tabs.ts`, `data-ghost-opacity`); `O` cycles
   15 / 35 / 60 / 100 %.
 - Tint. On the plan every floor keeps its original CAD colours (`tint: null`,
   `src/renderer.ts:405`). The floor's colour (warm above, cool below, `src/palette.ts:23-24,72`)
@@ -128,8 +128,8 @@ Check
 - Model: `src/register.ts` (CSV / XLSX rows, extra columns kept), `src/state.ts:531-615`
   `rebuildRisers`, stacks and breaks; tests in `tests/core.test.ts`.
 - Drawing and hit-testing: `src/renderer.ts:649` `drawRisers`, `src/renderer.ts:171` `hit`.
-- Editing: `src/actions.ts:248-395`; pointer handling `src/main.ts:398-405,485-514`.
-- Panels: *Services* `src/ui.ts:233`, *Riser* `src/ui.ts:322`, *Register* `src/ui.ts:348`.
+- Editing: `src/actions.ts:248-395`; pointer handling `src/main.ts` `bindInput()` pointer handlers.
+- Panels: *Services* `renderServices`, *Riser* `renderRiser`, *Register* `renderRegister` in `src/ui.ts`.
 - Rail marks for the highlighted stack: `src/rail.ts:188-199`.
 - Comment pins (the older `C` notes) and bookmarks: `src/notes.ts`, `src/notesUi.ts`.
 
@@ -171,7 +171,7 @@ Check (do it at Windows 125 % scaling, the target)
 - GPU compositing: `src/glsheets.ts` (one shader; opacity, depth, level, pan and zoom never
   re-render a sheet). Texture memory is capped (LRU), `MEM_FLOOR` `src/glsheets.ts:70`.
 - One frame per `requestAnimationFrame` (`src/renderer.ts:148`).
-- The rail and status text are rebuilt at most once per frame (`src/ui.ts:564-579`); markup
+- The rail and status text are rebuilt at most once per frame (`src/ui.ts` `initUI`); the ribbon, sheet tabs and status bar likewise (`schedule()` in `src/shell/shell.ts`); markup
   panels likewise (`src/markup/store.ts:88-102`).
 - A change of canvas size reallocates the backing store, so **the stage must not resize** when a
   ribbon tab changes, a contextual tab appears or a menu opens.
@@ -190,15 +190,55 @@ Check
 
 | Feature | Where | Quick check |
 |---|---|---|
-| Sheet sets (AC, MV, Architectural) shown together | `src/ui.ts:101-112`, `S.settings.activeSets` | Tick two sets: both draw. |
+| Sheet sets (AC, MV, Architectural) shown together | sheet tabs above the plan: `src/shell/shell.ts` `buildDocTabs`, `toggleSet`; `S.settings.activeSets` | Tick two sets: both draw. |
 | Add drawings (Ctrl+O, drop) | `src/local/` | A dropped PDF is placed and auto-aligned. |
 | Crosshair `X`, Compare `D`, Lens `L`, Swipe `Y`, 3D `V` | `src/aids.ts`, `crosshair.ts`, `diff.ts`, `lens.ts`, `view3d.ts` | Each toggles; its button shows on / off. |
-| Markup tools, properties, undo / redo | `src/markup/tools.ts`, `ribbon.ts`, `store.ts` | Draw one of each; Ctrl+Z. |
+| Markup tools, properties, undo / redo | `src/markup/tools.ts`, `store.ts`, `arrange.ts`; ribbon in `src/shell/markupTabs.ts`, pane in `src/shell/propsPane.ts` | Draw one of each; Ctrl+Z. |
 | Markup import / export (PDF, XFDF, flattened, JSON) | `src/markup/io.ts`, `pdfio.ts`, `xfdf.ts` | `tests/markup-pdf.test.ts` passes. |
-| Comment list, issue register, tag search | `src/markup/commentsUi.ts`, `src/issues/`, `src/search/` | Shift+C, Shift+I, Ctrl+F. |
+| Comment list, issue register, tag search | `src/markup/commentsUi.ts`, `src/issues/`, `src/search/` | Shift+C, Shift+I, Ctrl+F (and the tabs in the pane header). |
 | Snapshot `S`, `Shift+S`, `P` | `src/snapshot.ts` | Clipboard image has the stamp strip. |
-| All keyboard shortcuts | `src/main.ts:543-665`, help table in `index.html` | Each key in the help table still works. |
-| Settings persist | `store` in `src/state.ts:165` | Reload: level, view, depth, panes as left. |
+| All keyboard shortcuts | `src/main.ts` keydown handler, help table in `index.html` | Each key in the help table still works. |
+| Settings persist | `store` in `src/state.ts` | Reload: level, view, depth, panes as left. |
+
+---
+
+## Shell rules that protect the core (added with the ribbon)
+
+- **The plan never resizes for the ribbon.** The ribbon body is one fixed height (93 px) on every
+  tab; contextual tabs (Format, Arrange) only add labels to the tab strip; a collapsed ribbon
+  "peeks" over the plan instead of pushing it. Checked by `tabSwitchResizes: 0`.
+- **Every band above and beside the plan is a multiple of 4 CSS px** (title 30 + tabs 25 +
+  ribbon 93 = 148, sheet tabs 28, status bar 24, rail 80), so at 125 % scaling the canvas starts on
+  a whole device pixel. Checked by `sharp.origin`.
+- **The wheel belongs to the plan.** No ribbon, tab strip, sheet tab or status bar element handles
+  the wheel; over them it does nothing. Checked by `wheel.chrome`.
+- **The ribbon does no work while nothing changes.** Controls are built once; `schedule()` refreshes
+  the visible tab at most once per frame after an app event. Checked by `idleFrames`.
+- Files of the shell: `src/shell/` (`shell.ts`, `tabs.ts`, `markupTabs.ts`, `propsPane.ts`,
+  `paneHead.ts`, `kit.ts`, `icons.ts`, `shell.css`). None of them is imported by the rendering,
+  stack maths, rail, minimap or riser files listed at the top.
+
+## Automatic check
+
+`node tools/core-check.mjs http://127.0.0.1:5173/ [outDir]` drives headless Chrome at 125 %
+scaling through items 1 to 8 and prints PASS / FAIL with the evidence (also written to
+`core-check.json`, with a screenshot). Options (environment): `FSV_WIN=1534,900` window size,
+`FSV_SCENARIO=file.mjs` a script driven with real mouse and key input, `FSV_LOG=1` page console,
+`FSV_CHROME_LOG=file` Chrome's own log. It does not replace the checks by hand above: it cannot
+judge how the plan looks.
+
+## Known issue found while checking (not caused by the ribbon)
+
+At some plan sizes the sharp pass makes Chrome's GPU process run out of memory while pdf.js draws
+the patch (about 300 MB to over 2 GB in a second); Chrome restarts the GPU process, the WebGL
+context is lost, the app recovers on its own (tiles are shown, `memScale` drops to 0.6 for the
+session). Seen on Intel UHD 620 at plan heights of 694, 706 to 708 and 712 device px with the
+fit view of L3; **the build before the ribbon (`98058ec`) fails at exactly the same sizes**, so
+this is a property of `src/sharp.ts`, not of the layout. Tried in a scratch copy: asking for a
+CPU canvas (`getContext('2d', { alpha: false, willReadFrequently: true })` in `SharpPass.render`)
+removed the failure at every such size, with patch times of 2.3 to 2.5 s against 2.5 to 3.4 s.
+Not applied: it changes the core rendering path and needs the owner's decision and a look at the
+plan by eye. The automatic check reports it as `perf.contextLost`.
 
 ---
 
@@ -207,3 +247,7 @@ Check
 | Date | Phase | Commit | Tests | 1 Stack | 2 Wheel | 3 Depth | 4 Opacity / tint | 5 Minimap | 6 Risers | 7 Sharp | 8 Perf | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 10 Dec 2026 | Baseline | `9141402` | 64 / 64 | not run | not run | not run | not run | not run | not run | not run | not run | Code read only. Browser baseline (screenshots, frame times) is taken at the start of Phase 1, before the first change. |
+| 10 Dec 2026 | Baseline in the browser | `98058ec` | 64 / 64 | pass | pass | pass | pass | pass | pass | pass (1399 × 862 px for 1120 × 690 CSS) | pass (idle 0 to 1 frames; level step median 43 to 117 ms) | `tools/core-check.mjs`, window 1534 × 860 at 125 %. |
+| 10 Dec 2026 | Phase 1: shell and tokens | `3ea9395` | 64 / 64 | pass | pass (wheel over title bar, tabs, ribbon, sheet tabs, status bar does nothing) | pass | pass | pass | pass | pass (origin 100, 265 device px: whole) | pass (idle 0; tab switches resize the canvas 0 times; level step median 130 to 197 ms) | Light theme; old top bar removed; controls moved to Home, Stack, View. |
+| 10 Dec 2026 | Phase 2: markup tabs | `e442fbb`, `3f57251` | 72 / 72 | pass | pass | pass | pass | pass | pass | pass (1397 × 707 px for 1118 × 566 CSS; origin 100, 220) | pass at 1534 × 900; at 1534 × 860 the known sharp-pass issue above shows (`contextLost` 1), as it does in the baseline build at the same plan size | Scenario with real mouse input: draw, select, Format preset, align, rotate, z-order, typed X, move to L5, Properties, undo back to empty; canvas size unchanged throughout. |
+| 10 Dec 2026 | Phase 3: panes and polish | `0f9f64b` | 72 / 72 | pass | pass | pass | pass | pass | pass | pass | pass at 1534 × 900 (idle 1, level step median 54 ms, 7 tabs, 0 resizes) | Pane header: tabs, per-view width by drag, close, Shift+P. The plan resizes only when the pane's width changes, as before. |

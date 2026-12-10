@@ -283,3 +283,11 @@ body[data-tab='props'] { --side-w: 320px; }
 #side-grip { position: absolute; left: -1px; top: 0; bottom: 0; width: 5px; cursor: col-resize; z-index: 3; touch-action: none; }
 #side-grip:hover, body[data-resizing] #side-grip { background: var(--state-hover-border); opacity: .6; }
 body[data-resizing] { cursor: col-resize; user-select: none; }
+
+/* ---- ribbon wider than the window: scroll arrows at its edges ---- */
+.rscroll { position: absolute; top: 0; bottom: 0; z-index: 2; width: 16px; padding: 0; display: grid; place-items: center; color: var(--text-primary); background: var(--surface-ribbon); border: 0; cursor: pointer; }
+.rscroll[hidden] { display: none; }
+.rscroll.l { left: 0; border-right: 1px solid var(--border-hairline); }
+.rscroll.r { right: 0; border-left: 1px solid var(--border-hairline); }
+.rscroll:hover { background: var(--state-hover-bg); }
+.rscroll .ic { width: 14px; height: 14px; }

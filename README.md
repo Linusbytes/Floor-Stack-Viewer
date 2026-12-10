@@ -13,11 +13,34 @@ Leave the black window open while you work; close it to stop.
 First run on a new machine installs dependencies, renders tiles and builds the viewer. That needs
 [Node.js](https://nodejs.org) 22 or newer.
 
+## Interface
+
+The window is laid out like a desktop PDF editor, so nothing needs learning twice:
+
+- **Title bar**: Add drawings, save `markups.json`, Snapshot, Undo, Redo.
+- **Ribbon**: *File* (drawings, comments import / export, snapshot, register, settings), *Home*
+  (the everyday tools), *Stack* (ghost levels, depth window, compare aids, register, bookmarks),
+  *View* (go to, zoom, line weights, locator, panes, dark theme), *Comment* (all markup and
+  measuring tools, import / export, flatten) and *Review* (step through comments, issue register).
+  *Format* and *Arrange* appear while a markup tool is armed or a markup is selected. Ctrl+F1 or a
+  double-click on a tab collapses the ribbon; a collapsed ribbon opens over the plan and closes
+  again, so the plan never moves. Every button's tooltip names its key.
+- **Sheet tabs** above the plan choose which sheet sets are drawn (ACMV `_01` (AC), ACMV `_02`
+  (MV), Architectural); several can be on together; "+" adds drawings.
+- **Level rail** on the left, **plan** in the middle with the floor badge and the locator.
+- **Right pane**: Layers (levels, services, risers, bookmarks), Comments, Issues, Find and
+  Properties, chosen by the tabs at its top. Drag its left edge to resize (each view keeps its
+  own width, double-click for the default), "×" closes it.
+- **Status bar**: level, cursor position, level picker, sheet scale, zoom.
+
+A light theme is the default; *View › Dark Theme* switches. Icons are from
+[Lucide](https://lucide.dev) (ISC licence) plus the app's own drawings.
+
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| Mouse wheel | Change level, snapping to each floor. Wheel up = down the building (reversible in *Stack display*) |
+| Mouse wheel | Change level, snapping to each floor. Wheel up = down the building (reversible in *File › Settings*) |
 | Ctrl + wheel, pinch | Zoom at the cursor |
 | Drag | Pan. Pan and zoom are shared by all levels and never change when you switch level |
 | PgUp / PgDn, `]` / `[` | Level up / down |
@@ -43,6 +66,8 @@ First run on a new machine installs dependencies, renders tiles and builds the v
 | `C` | Comment: the next click pins a note to that point on the focus level. Hover a pin to read it, click it to edit; the *Comments* panel lists, resolves and deletes them |
 | `P` | Export the current view as a one-page A3 PDF (the *PNG* button exports an image) |
 | Esc | Leave 3D, deselect, lens/swipe off, unpin/hide the crosshair, then leave the current mode |
+| Shift+C, Shift+I, Shift+P, Ctrl+F | Comment list, issue register, properties of the selected markup, find |
+| Ctrl+F1 | Collapse / expand the ribbon |
 | `?` | Help |
 
 Every floor—both the focus level (at 100% opacity) and visible ghost levels—retains its **original
@@ -54,8 +79,8 @@ when the level changes.
 On the level rail, ghost floors above and below the focus fill in warm/cool indicator colours in
 proportion to how strongly each ghost is drawn. You can choose visible ghost floors in two ways:
 - **Contiguous range:** drag the two handles beside the floor cells to set how many floors **above**
-  and **below** the focus are shown (or click the track, pick a preset underneath, or use *Floors
-  above* / *Floors below* in *Stack display*).
+  and **below** the focus are shown (or click the track, pick a preset underneath, or use *Above* /
+  *Below* on the *Stack* tab's *Depth Window* group).
 - **Non-adjacent floor picking:** **Ctrl+click** (or Shift+click, or click the small dot in the
   top-right corner of) any floor cell on the rail to show **only** those exact picked floors alongside
   the focus floor (for example, **L1 and L6** with L2–L5 hidden). Dragging a range handle or clicking
@@ -72,7 +97,7 @@ The **Locator** (`M`) shows an overview of the whole sheet with the current view
 The plan is never rotated between floors. The reasoning behind these choices is in
 `docs/design-note-spatial-comprehension.md`.
 
-The checkboxes in the top bar choose which sheet sets are drawn: ACMV `_01` (AC), ACMV `_02` (MV),
+The sheet tabs above the plan choose which sheet sets are drawn: ACMV `_01` (AC), ACMV `_02` (MV),
 Architectural.
 
 ## Sharpness and speed
@@ -233,7 +258,12 @@ npm run dev        Vite dev server
 npm run build      type-check and build into dist/
 npm test           unit tests (CSV/XLSX round trip, alignment fit, tile geometry)
 npm run tiles      render tiles
+node tools/core-check.mjs http://127.0.0.1:5173/   headless check of the core features (needs the dev server and Chrome)
 ```
+
+The interface shell is in `src/shell/` (ribbon, tabs, panes, status bar, `shell.css` with the design
+tokens). `docs/core-inventory.md` lists the features the shell must never disturb, how to check each
+by hand, and the rules the shell follows to protect them.
 
 Plain TypeScript, no framework. `src/glsheets.ts` composites the sheets in WebGL and `src/sharp.ts`
 re-renders from the PDF at high zoom; `src/renderer.ts` drives them and draws the overlays (risers,

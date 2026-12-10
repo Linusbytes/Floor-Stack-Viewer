@@ -112,6 +112,7 @@ export function showRibbonTab(id: string, byUser = false): void {
     btn.setAttribute('aria-selected', String(k === id));
   }
   b.update();
+  syncOverflow();
   if (byUser && collapsed) setPeek(true);
 }
 
@@ -145,6 +146,7 @@ export function schedule(): void {
     const cur = tabs.find((t) => t.id === active);
     if (cur?.shown && !cur.shown()) showRibbonTab(lastPlain);
     else built.get(active)?.update();
+    if (cur?.ctx) syncOverflow(); // only the contextual tabs change their content
     chromeUpdate();
   });
 }
@@ -279,9 +281,37 @@ function buildStatusBar(host: HTMLElement, canvas: HTMLCanvasElement): void {
   chromeUpdate = () => { prev(); c.update(); };
 }
 
+// A window too narrow for a tab: arrows at the ribbon's edges scroll it (the wheel stays the plan's).
+let scrollL: HTMLButtonElement | null = null;
+let scrollR: HTMLButtonElement | null = null;
+function syncOverflow(): void {
+  const body = built.get(active)?.body;
+  if (!body || !scrollL || !scrollR) return;
+  const over = body.scrollWidth - body.clientWidth;
+  if (over <= 1 && body.scrollLeft) body.scrollLeft = 0;
+  scrollL.hidden = body.scrollLeft <= 0;
+  scrollR.hidden = body.scrollLeft >= over - 1;
+}
+function buildOverflow(): void {
+  const mk = (dir: -1 | 1) => {
+    const b = el('button', { type: 'button', class: `rscroll ${dir < 0 ? 'l' : 'r'}`, hidden: true, title: dir < 0 ? 'Earlier groups' : 'More groups', 'aria-label': dir < 0 ? 'Scroll ribbon left' : 'Scroll ribbon right' }) as HTMLButtonElement;
+    b.innerHTML = icon(dir < 0 ? 'chevron-left' : 'chevron-right', 'k');
+    b.onclick = () => {
+      const body = built.get(active)?.body;
+      if (!body) return;
+      body.scrollLeft += dir * Math.max(160, Math.round(body.clientWidth * 0.6));
+      syncOverflow();
+    };
+    return b;
+  };
+  bodyHost.append((scrollL = mk(-1)), (scrollR = mk(1)));
+  window.addEventListener('resize', syncOverflow);
+}
+
 // ---------------------------------------------------------------- start
 export function initShell(canvas: HTMLCanvasElement): void {
   bodyHost = document.getElementById('ribbon-body')!;
+  buildOverflow();
   buildTitleBar(document.getElementById('titlebar')!);
   buildTabStrip(document.getElementById('tabstrip')!);
   buildDocTabs(document.getElementById('doctabs')!);
