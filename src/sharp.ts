@@ -8,7 +8,7 @@
 // re-rendered at a time. A parsed page is kept, so after the first time a sheet
 // sharpens in a fraction of a second.
 import type { Mat } from './affine.ts';
-import type { GLSheets } from './glsheets.ts';
+import { MEM_FLOOR, type GLSheets } from './glsheets.ts';
 import { thinLines } from './lineWeights.ts';
 import { pdfDoc } from './pdfdocs.ts';
 import type { SheetInfo } from './types.ts';
@@ -159,7 +159,9 @@ export class SharpPass {
     if (x1 <= x0 || y1 <= y0) return null;
     // resolution: that of the screen, less only if the patch would be too large for the GPU
     const cap = this.gl.maxTexture;
-    const scale = Math.min(scale0, cap / (x1 - x0), cap / (y1 - y0), Math.sqrt((this.opts.maxPx ?? MAX_PATCH_PX) / ((x1 - x0) * (y1 - y0))));
+    // (memScale is 1 unless the GPU has refused memory; then patches are made smaller)
+    const maxPx = (this.opts.maxPx ?? MAX_PATCH_PX) * this.gl.memScale;
+    const scale = Math.min(scale0, cap / (x1 - x0), cap / (y1 - y0), Math.sqrt(maxPx / ((x1 - x0) * (y1 - y0))));
     if (scale < sharpFrom()) return null;
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale, pw: Math.max(1, Math.round((x1 - x0) * scale)), ph: Math.max(1, Math.round((y1 - y0) * scale)) };
   }
@@ -193,7 +195,12 @@ export class SharpPass {
   }
 
   private done(job: Job, reg: Region, source: TexImageSource, ms: number): void {
-    this.gl.setPatch(job.sheet.id, source, reg.x, reg.y, reg.w, reg.h, reg.scale, reg.pw, reg.ph);
+    if (!this.gl.setPatch(job.sheet.id, source, reg.x, reg.y, reg.w, reg.h, reg.scale, reg.pw, reg.ph)) {
+      // the GPU had no room: it now keeps less and the next try is smaller; at the smallest, this sheet stays on its tiles
+      if (this.gl.memScale <= MEM_FLOOR) this.failed.add(job.sheet.id);
+      this.log.push(`${job.sheet.id} ${reg.pw}x${reg.ph} not kept (GPU memory)`);
+      return;
+    }
     this.log.push(`${job.sheet.id} ${reg.pw}x${reg.ph} ${Math.round(ms)}ms`);
     if (this.log.length > 40) this.log.shift();
   }

@@ -61,6 +61,8 @@ interface Tile {
 
 /** Frames a tile may stay unwanted while still downloading before its request is dropped (fast pans). */
 const STALE_FRAMES = 45;
+/** Lowest memScale: below this the sharp pass gives up on a sheet whose patch still does not fit. */
+export const MEM_FLOOR = 0.2;
 
 const VS = `
 attribute vec2 aPos;
@@ -123,6 +125,8 @@ export class GLSheets {
   pending = 0;
   /** largest texture side the GPU takes */
   maxTexture = 4096;
+  /** 1 normally; lowered each time the GPU refuses memory, to keep fewer and smaller textures */
+  memScale = 1;
 
   private gl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
   private gl2 = false;
@@ -269,8 +273,15 @@ export class GLSheets {
     while (this.uploads.length && (n < 2 || performance.now() - t0 < budgetMs)) {
       const t = this.uploads.shift()!;
       if (t.state === 1 && t.img) {
-        t.tex = this.texture(t.img);
+        const tex = this.texture(t.img);
         t.img = null;
+        if (!tex) {
+          // the GPU had no room: forget the tile, it is fetched (from the browser cache) and tried again later
+          t.state = 3;
+          this.tiles.delete(t.key);
+          continue;
+        }
+        t.tex = tex;
         t.state = 2;
         this.onGpu++;
         this.gen++;
@@ -280,9 +291,35 @@ export class GLSheets {
     if (this.uploads.length) this.onLoad();
   }
 
-  private texture(src: TexImageSource): WebGLTexture {
+  /**
+   * Uploads a picture as a texture, or returns null if the GPU did not take it (out of memory, lost
+   * context). WebGL reports such a failure only through getError(); the texture is then "incomplete"
+   * and samples as black, which the multiply blend spreads over the whole sheet. So it is checked here
+   * and a failed texture is never kept.
+   */
+  private texture(src: TexImageSource): WebGLTexture | null {
     const gl = this.gl!;
-    const tex = gl.createTexture()!;
+    for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++); // clear older errors: only this upload counts
+    const tex = gl.createTexture();
+    if (!tex) return null;
+    this.fill(gl, tex, src);
+    const err = gl.getError();
+    if (err === gl.NO_ERROR && !gl.isContextLost()) return tex;
+    gl.deleteTexture(tex);
+    this.lowMemory(err === gl.OUT_OF_MEMORY ? 'GPU out of memory' : `WebGL error ${err}`);
+    return null;
+  }
+
+  /** The GPU refused memory: shrink what is kept (tiles, sharp patches) so the next uploads fit. */
+  private lowMemory(why: string): void {
+    const was = this.memScale;
+    this.memScale = Math.max(MEM_FLOOR, this.memScale * 0.6);
+    if (this.memScale !== was) console.warn(`WebGL compositor: ${why}; keeping less in GPU memory (x${this.memScale.toFixed(2)})`);
+    this.dropAllPatches();
+    this.evict();
+  }
+
+  private fill(gl: WebGLRenderingContext | WebGL2RenderingContext, tex: WebGLTexture, src: TexImageSource): void {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, src);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -294,11 +331,12 @@ export class GLSheets {
     } else {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     }
-    return tex;
   }
 
   private evict(): void {
-    const budget = Math.max(260, Math.min(900, Math.round(this.usedThisFrame * 2.5)));
+    const full = Math.max(260, Math.min(900, Math.round(this.usedThisFrame * 2.5)));
+    // memScale is 1 unless the GPU has refused memory; tiles on screen this frame are never evicted
+    const budget = this.memScale < 1 ? Math.max(this.usedThisFrame + 8, Math.round(full * this.memScale)) : full;
     if (this.onGpu <= budget) return;
     const gl = this.gl!;
     const old = [...this.tiles.entries()]
@@ -367,11 +405,15 @@ export class GLSheets {
     return !vis || !!this.patchFor(sheet, vis, Math.hypot(m[0], m[1]));
   }
 
-  setPatch(id: string, src: TexImageSource, x: number, y: number, w: number, h: number, scale: number, pw: number, ph: number): void {
-    if (!this.ok) return;
+  /** Keeps a sharp patch; false if the GPU did not take it (the tiles then stay on screen). */
+  setPatch(id: string, src: TexImageSource, x: number, y: number, w: number, h: number, scale: number, pw: number, ph: number): boolean {
+    if (!this.ok) return false;
     this.dropPatch(id);
-    this.patches.set(id, { tex: this.texture(src), x, y, w, h, scale, bytes: pw * ph * 4, used: this.frame });
+    const tex = this.texture(src);
+    if (!tex) return false;
+    this.patches.set(id, { tex, x, y, w, h, scale, bytes: pw * ph * 4, used: this.frame });
     this.gen++;
+    return true;
   }
 
   dropPatch(id: string): void {
@@ -388,6 +430,7 @@ export class GLSheets {
   }
 
   trimPatches(keep: Set<string>, budgetBytes: number): void {
+    budgetBytes *= this.memScale;
     let total = 0;
     for (const p of this.patches.values()) total += p.bytes;
     if (total <= budgetBytes) return;
