@@ -6,6 +6,7 @@ import { ICONS } from './icons.ts';
 import {
   FILLABLE_TYPES,
   LINE_ENDS,
+  SHAPE_COLOURS,
   STAMP_PRESETS,
   TEXT_TYPES,
   TOOL_NAMES,
@@ -13,7 +14,7 @@ import {
   type MarkupStyle,
   type MarkupType,
 } from './model.ts';
-import { MK, editMarkups, markupsChanged, onMarkups, redoMarkup, savePrefs, selectedMarkups, undoMarkup, type Tool } from './store.ts';
+import { MK, editMarkups, markupsChanged, onMarkups, redoMarkup, savePrefs, selectedMarkups, setAreaMode, shadeMode, undoMarkup, type Tool } from './store.ts';
 import { keyOf, toolOn } from './tools.ts';
 
 type Kid = Node | string | null | undefined | false;
@@ -193,6 +194,17 @@ let propsSig = '';
 export function refresh(): void {
   if (!host) return;
   for (const [t, b] of toolButtons) b.classList.toggle('on', t === 'select' ? !MK.tool : MK.tool === t);
+  const areaBtn = toolButtons.get('area');
+  if (areaBtn) {
+    const shade = shadeMode();
+    if (areaBtn.dataset.mode !== (shade ? 'shade' : 'measure')) {
+      areaBtn.dataset.mode = shade ? 'shade' : 'measure';
+      areaBtn.innerHTML = shade ? ICONS.shade : ICONS.area;
+      const name = shade ? 'Shade area (no measurement)' : 'Area (m²)';
+      areaBtn.title = tip(name, keyOf('area')) + ' – m² in the properties bar switches measure / shade';
+      areaBtn.setAttribute('aria-label', name);
+    }
+  }
   stampBtn.title = `Stamp: ${MK.prefs.stamp} – ▾ other stamps`;
   showBtn.innerHTML = MK.prefs.showAll ? ICONS.show : ICONS.hide;
   showBtn.classList.toggle('off', !MK.prefs.showAll);
@@ -208,12 +220,41 @@ export function refresh(): void {
 }
 
 // ---------------------------------------------------------------- properties bar
+/** A small shape preview: filled (tinted fill + outline) or outline only. */
+function swatch(c: string, filled: boolean): HTMLSpanElement {
+  return el('span', { class: 'psw', html: `<svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="3" width="12" height="10" rx="1.5" fill="${filled ? c : 'none'}" fill-opacity="0.55" stroke="${c}" stroke-width="1.6"/></svg>` });
+}
+
+/** PDF-XChange-like Shape Style gallery: filled styles, then outline-only styles. */
+function styleGallery(anchor: HTMLElement, fillable: boolean, pick: (c: string, filled: boolean) => void): void {
+  document.querySelector('.rmenu')?.remove();
+  const m = el('div', { class: 'rmenu rgal', role: 'menu' });
+  const row = (filled: boolean) =>
+    el('div', { class: 'rgal-row' }, ...SHAPE_COLOURS.map((c) => {
+      const name = filled ? c.name : `${c.name} Stroke`;
+      return el('button', { role: 'menuitem', title: name, 'aria-label': name, onclick: () => { m.remove(); pick(c.hex, filled); } }, swatch(c.hex, filled));
+    }));
+  if (fillable) m.append(el('div', { class: 'rgal-h' }, 'Filled'), row(true));
+  m.append(el('div', { class: 'rgal-h' }, fillable ? 'Stroke' : 'Colour'), row(false));
+  const r = anchor.getBoundingClientRect();
+  m.style.left = `${Math.min(r.left, window.innerWidth - 220)}px`;
+  m.style.top = `${r.bottom + 2}px`;
+  document.body.append(m);
+  const close = (e: Event) => {
+    if (!m.contains(e.target as Node)) {
+      m.remove();
+      document.removeEventListener('pointerdown', close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener('pointerdown', close, true));
+}
+
 function renderProps(): void {
   const sel = selectedMarkups();
   const tool = MK.tool && MK.tool !== 'eraser' && MK.tool !== 'calibrate' ? (MK.tool as MarkupType) : null;
   const style: MarkupStyle | null = tool ? MK.toolStyle : sel[0]?.style ?? null;
   const type: MarkupType | null = tool ?? sel[0]?.type ?? null;
-  const sig = JSON.stringify([tool, sel.map((m) => m.id), style, MK.prefs.stamp, sel[0]?.issue?.id]);
+  const sig = JSON.stringify([tool, sel.map((m) => [m.id, m.type]), style, MK.prefs.stamp, sel[0]?.issue?.id, MK.prefs.areaMode]);
   if (sig === propsSig) return;
   propsSig = sig;
   if (!style || !type) {
@@ -241,6 +282,33 @@ function renderProps(): void {
   const isText = TEXT_TYPES.includes(type);
   const colour = (value: string, title: string, onset: (v: string) => void) =>
     el('input', { type: 'color', value, title, class: 'pc', onchange: (e: Event) => onset((e.target as HTMLInputElement).value) });
+  // Area: measure (m² label) or shade (a plain filled polygon that only demarcates). A selected area / polygon converts.
+  const areaSel = sel.filter((m) => m.type === 'area' || m.type === 'polygon');
+  if (tool === 'area' || (!tool && areaSel.length && areaSel.length === sel.length)) {
+    const measuring = tool ? !shadeMode() : areaSel.every((m) => m.type === 'area');
+    kids.push(el('button', {
+      class: 'pb pm' + (measuring ? ' on' : ''),
+      html: ICONS.measureOn,
+      title: measuring ? 'Measuring area (m²) – click for a plain shade' : 'Shade only – click to measure the area (m²)',
+      'aria-pressed': String(measuring),
+      onclick: () => {
+        if (tool) return setAreaMode(measuring ? 'shade' : 'measure');
+        editMarkups(areaSel.map((m) => m.id), (m) => {
+          const fromName = m.subject === TOOL_NAMES.area || m.subject === TOOL_NAMES.polygon || m.subject === 'Shade' || !m.subject;
+          m.type = measuring ? 'polygon' : 'area';
+          if (!measuring) m.style.textColor = m.style.stroke;
+          if (fromName) m.subject = measuring ? 'Shade' : TOOL_NAMES.area;
+        });
+      },
+    }));
+  }
+  if (!['note', 'typewriter', 'stamp', 'highlight'].includes(type)) {
+    const fillable = FILLABLE_TYPES.includes(type);
+    const g: HTMLButtonElement = el('button', { class: 'pb pgal', title: 'Shape style', onclick: () => styleGallery(g, fillable, (c, filled) =>
+      set(filled ? { stroke: c, fill: c, fillMode: 'solid', ...(type === 'area' ? { textColor: c } : {}) } : { stroke: c, ...(fillable ? { fill: null } : {}) })) },
+      swatch(style.stroke, fillable && !!style.fill), el('span', { html: ICONS.caret }));
+    kids.push(g);
+  }
   if (type !== 'note') kids.push(colour(style.stroke, type === 'stamp' ? 'Stamp colour' : 'Line colour', (v) => set(type === 'stamp' ? { stroke: v, textColor: v } : { stroke: v })));
   if (FILLABLE_TYPES.includes(type) || type === 'note') {
     const none = !style.fill;
@@ -249,10 +317,23 @@ function renderProps(): void {
       el('button', { class: 'pb' + (none ? ' on' : ''), title: none ? 'No fill – click to fill' : 'Remove fill', onclick: () => set({ fill: none ? (style.fill ?? style.stroke) || '#ffd43b' : null }) }, '∅'),
       type !== 'note' && type !== 'highlight' ? el('button', { class: 'pb' + (style.fillMode === 'hatch' ? ' on' : ''), title: 'Hatched fill', onclick: () => set({ fillMode: style.fillMode === 'hatch' ? 'solid' : 'hatch', fill: style.fill ?? style.stroke }) }, '▨') : null));
   }
+  const pct = el('span', { class: 'ppct' }, `${Math.round(style.opacity * 100)}%`);
   const op = el('input', { type: 'range', min: 5, max: 100, value: Math.round(style.opacity * 100), title: `Opacity ${Math.round(style.opacity * 100)}%`, class: 'pr',
-    oninput: (e: Event) => live({ opacity: Number((e.target as HTMLInputElement).value) / 100 }),
+    oninput: (e: Event) => {
+      const v = Number((e.target as HTMLInputElement).value);
+      pct.textContent = `${v}%`;
+      live({ opacity: v / 100 });
+    },
     onchange: (e: Event) => set({ opacity: Number((e.target as HTMLInputElement).value) / 100 }) });
-  kids.push(op);
+  kids.push(el('span', { class: 'pop', title: 'Opacity' }, op, pct));
+  if (FILLABLE_TYPES.includes(type) && type !== 'highlight') {
+    kids.push(el('select', { class: 'ps', title: 'Blend mode – Multiply keeps the drawing under a shade dark and readable', onchange: (e: Event) => {
+      const v = (e.target as HTMLSelectElement).value;
+      set({ blend: v === 'multiply' ? 'multiply' : undefined });
+    } },
+      el('option', { value: 'normal', selected: style.blend !== 'multiply' }, 'Normal'),
+      el('option', { value: 'multiply', selected: style.blend === 'multiply' }, 'Multiply')));
+  }
   if (type !== 'note' && type !== 'typewriter') {
     kids.push(el('select', { class: 'ps', title: 'Line width (pt)', onchange: (e: Event) => set({ width: Number((e.target as HTMLSelectElement).value) }) },
       ...[0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8].map((w) => el('option', { value: w, selected: Math.abs(style.width - w) < 1e-6 }, `${w} pt`))));
@@ -277,10 +358,13 @@ function renderProps(): void {
       ...[6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48].map((s) => el('option', { value: s, selected: style.fontSize === s }, `${s}`))));
   }
   if (type === 'stamp' && tool) kids.push(el('span', { class: 'pstamp', style: `color:${stampColour(MK.prefs.stamp)}` }, MK.prefs.stamp));
-  kids.push(el('button', { class: 'pb', html: ICONS.pin, title: `Set as default for ${TOOL_NAMES[type]}`, onclick: () => {
-    MK.prefs.defaults[type] = { ...style };
+  const shadeTool = tool === 'area' && shadeMode();
+  const defName = shadeTool ? 'Shade' : TOOL_NAMES[type];
+  kids.push(el('button', { class: 'pb', html: ICONS.pin, title: `Set as default for ${defName}`, onclick: () => {
+    if (shadeTool) MK.prefs.shadeStyle = { ...style };
+    else MK.prefs.defaults[type] = { ...style };
     savePrefs();
-    toast(`Default style for ${TOOL_NAMES[type]} saved`);
+    toast(`Default style for ${defName} saved`);
   } }));
   if (!tool && sel.length === 1) {
     const m = sel[0];

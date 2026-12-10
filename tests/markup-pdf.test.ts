@@ -1,4 +1,4 @@
-﻿// Round trip of markups through a real Blk 5 sheet PDF and XFDF.
+// Round trip of markups through a real Blk 5 sheet PDF and XFDF.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -289,4 +289,29 @@ test('flatten: marks drawn into the page, no annotations added, SHX kept, source
   assert.ok(all.every(isShx));
   const c = await renderPng(flat, path.join(outDir, 'flattened-ACMV03_01.png'));
   assert.ok(c.red > 2000 && c.blue > 300 && c.yellow > 200, JSON.stringify(c));
+});
+
+test('shade: a solid multiply polygon exports with /BM Multiply and a solid fill, and comes back with its style', async () => {
+  const shade = mk('polygon', [[1500, 1000], [1900, 1030], [1860, 1300], [1520, 1260]], {
+    subject: 'Shade', style: { ...toolDefaults('polygon'), stroke: '#2f9e44', fill: '#2f9e44', fillOpacity: 1, opacity: 0.45, blend: 'multiply', width: 1 },
+  });
+  const bytes = await exportAnnotatedPdf(src, sheet, [shade], { label });
+  const doc = await PDFDocument.load(bytes);
+  const d = annotsOf(doc).find((x) => textKey(x, 'NM') === shade.id)!;
+  assert.ok(d, 'written');
+  assert.equal((d.lookup(PDFName.of('Subtype')) as PDFName).decodeText(), 'Polygon');
+  assert.equal(d.lookup(PDFName.of('IT')), undefined, 'no measurement');
+  const n = (d.lookup(PDFName.of('AP')) as PDFDict).lookup(PDFName.of('N')) as unknown as { dict: PDFDict };
+  const gs = (n.dict.lookup(PDFName.of('Resources')) as PDFDict).lookup(PDFName.of('ExtGState')) as PDFDict;
+  for (const k of ['GS0', 'GSf']) {
+    const g = gs.lookup(PDFName.of(k)) as PDFDict;
+    assert.equal((g.lookup(PDFName.of('BM')) as PDFName).decodeText(), 'Multiply', `${k} BM`);
+  }
+  assert.equal(((gs.lookup(PDFName.of('GSf')) as PDFDict).lookup(PDFName.of('ca')) as PDFNumber).asNumber(), 0.45, 'solid fill at the opacity');
+  const { annots } = await readPdfAnnotations(bytes, sheet);
+  const got = annots.map((a) => a.markup).find((m) => m?.id === shade.id)!;
+  assert.equal(got.type, 'polygon');
+  assert.equal(got.style.fillOpacity, 1);
+  assert.equal(got.style.blend, 'multiply');
+  assert.equal(got.style.fill, '#2f9e44');
 });

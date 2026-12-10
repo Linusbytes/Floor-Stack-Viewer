@@ -108,8 +108,8 @@ function apStream(doc: PDFDocument, s: Spec, fonts: Fonts): PDFRef | undefined {
   const ctx = doc.context;
   const res: Record<string, unknown> = {
     ExtGState: {
-      GS0: { Type: 'ExtGState', CA: s.ap.ca, ca: s.ap.ca },
-      GSf: { Type: 'ExtGState', CA: s.ap.ca, ca: s.ap.fillCa },
+      GS0: { Type: 'ExtGState', CA: s.ap.ca, ca: s.ap.ca, ...(s.ap.bm ? { BM: s.ap.bm } : {}) },
+      GSf: { Type: 'ExtGState', CA: s.ap.ca, ca: s.ap.fillCa, ...(s.ap.bm ? { BM: s.ap.bm } : {}) },
     },
   };
   if (s.ap.font || s.ap.bold) {

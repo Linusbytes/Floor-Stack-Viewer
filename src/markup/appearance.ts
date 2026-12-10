@@ -22,7 +22,7 @@ export const HATCH_SPACING = 6;
 
 /** Fill opacity relative to the markup's own opacity: shapes are translucent so the drawing shows through. */
 export function fillAlphaOf(m: Pick<Markup, 'type' | 'style'>): number {
-  const own = (m.style as MarkupStyle & { fillOpacity?: number }).fillOpacity;
+  const own = m.style.fillOpacity;
   if (typeof own === 'number' && Number.isFinite(own)) return Math.max(0, Math.min(1, own));
   return ['rect', 'ellipse', 'polygon', 'cloud', 'area'].includes(m.type) ? 0.25 : 1;
 }

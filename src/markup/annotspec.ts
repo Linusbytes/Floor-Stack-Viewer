@@ -73,7 +73,7 @@ export interface Spec {
   rt?: string;
   stateModel?: string;
   state?: string;
-  ap?: { ops: string; bbox: number[]; font: boolean; bold: boolean; ca: number; fillCa: number };
+  ap?: { ops: string; bbox: number[]; font: boolean; bold: boolean; ca: number; fillCa: number; bm?: 'Multiply' };
 }
 
 export interface ImportedAnnot {
@@ -163,7 +163,7 @@ export function buildSpecs(sheet: SheetCtx, geom: PageGeom, markups: Markup[], l
       creation: dateOf(m.created),
       ewc: JSON.stringify(ewcJson),
       ...(m.issue ? { ewcIssue: JSON.stringify(m.issue) } : {}),
-      ap: { ops: ap.ops, bbox: rect, font: ap.usesFont, bold: ap.usesBold, ca: st.opacity, fillCa: st.opacity * ap.fillAlpha },
+      ap: { ops: ap.ops, bbox: rect, font: ap.usesFont, bold: ap.usesBold, ca: st.opacity, fillCa: st.opacity * ap.fillAlpha, ...(st.blend === 'multiply' ? { bm: 'Multiply' as const } : {}) },
     };
     const ic = st.fill ? rgbArray(st.fill) : undefined;
     const measure = mmPerPt ? { r: `1 mm = ${fixed((mmPerPt * 72) / 25.4)} mm`, mmPerPt } : undefined;

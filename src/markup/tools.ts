@@ -38,6 +38,8 @@ import {
   selectedMarkups,
   setCalibration,
   setTool,
+  shadeMode,
+  shadeStyle,
   sheetAt,
   touched,
   undoMarkup,
@@ -152,7 +154,9 @@ function finishPoly(): void {
     toast(`${TOOL_NAMES[type]}: at least ${need} points`);
     return;
   }
-  finishTool(create(type, pts));
+  // Area tool in shade mode: a plain filled polygon that only demarcates (no measurement).
+  if (type === 'area' && shadeMode()) finishTool(create('polygon', pts, { style: { ...(MK.toolStyle ?? shadeStyle()) }, subject: 'Shade' }));
+  else finishTool(create(type, pts));
 }
 
 // ---------------------------------------------------------------- pointer hooks
@@ -693,7 +697,7 @@ export function drawToolOverlay(ctx: CanvasRenderingContext2D, view: View): void
   } else if (POLY_TYPES.includes(type as MarkupType)) {
     const pts = [...draft.pts, cursor];
     const sp = pts.map((p) => view.toScreen(p));
-    const m = temp(type as MarkupType, pts, { sheet: sheetAt(S.levels[S.focus], pts[0])?.id });
+    const m = temp(type === 'area' && shadeMode() ? 'polygon' : (type as MarkupType), pts, { sheet: sheetAt(S.levels[S.focus], pts[0])?.id });
     if (pts.length > 2 || !CLOSED_TYPES.includes(type as MarkupType)) drawOne(ctx, m, sp, undefined, k, true);
     else {
       ctx.strokeStyle = style.stroke;
@@ -740,7 +744,7 @@ export function drawToolOverlay(ctx: CanvasRenderingContext2D, view: View): void
 export function toolStatus(): string | null {
   const t = MK.tool;
   if (!t) return MK.selected.length ? `${MK.selected.length} selected · Del delete · Ctrl+C/V copy to another level · drag handles to edit` : null;
-  const name = t === 'eraser' ? 'Eraser' : t === 'calibrate' ? 'Calibrate' : TOOL_NAMES[t];
+  const name = t === 'eraser' ? 'Eraser' : t === 'calibrate' ? 'Calibrate' : t === 'area' && shadeMode() ? 'Shade' : TOOL_NAMES[t];
   if (POLY_TYPES.includes(t as MarkupType)) return `${name.toUpperCase()}: click points · double-click / Enter finishes · Backspace undoes a point · Shift orthogonal · Esc`;
   if (LINE_TOOLS.includes(t)) return `${name.toUpperCase()}: drag or click two points · Shift orthogonal · snaps to linework · Esc`;
   return `${name.toUpperCase()} · Esc`;

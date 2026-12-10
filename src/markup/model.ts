@@ -57,6 +57,28 @@ export interface MarkupStyle {
   fontSize: number;
   /** text colour #rrggbb */
   textColor: string;
+  /**
+   * Strength of the fill relative to `opacity`. Unset: shapes keep the light 25 % fill they always
+   * had; a shade sets 1, so its fill follows the opacity setting as in PDF-XChange.
+   */
+  fillOpacity?: number;
+  /** how the markup mixes with the drawing: multiply keeps the linework visible under a fill (PDF /BM) */
+  blend?: 'normal' | 'multiply';
+}
+
+/** Colours of the shape-style gallery (as PDF-XChange's Format > Shape Style). */
+export const SHAPE_COLOURS: readonly { name: string; hex: string }[] = [
+  { name: 'Red', hex: '#e03131' },
+  { name: 'Purple', hex: '#9c36b5' },
+  { name: 'Indigo', hex: '#3b5bdb' },
+  { name: 'Blue', hex: '#1c7ed6' },
+  { name: 'Green', hex: '#2f9e44' },
+  { name: 'Yellow', hex: '#fcc419' },
+];
+
+/** The area tool in Shade mode: a filled polygon that marks out an area, without a measurement. */
+export function shadeDefaults(): MarkupStyle {
+  return { ...toolDefaults('polygon'), stroke: '#2f9e44', fill: '#2f9e44', fillOpacity: 1, opacity: 0.45, blend: 'multiply', width: 1 };
 }
 
 /** PDF review states (StateModel Review). */
@@ -372,6 +394,9 @@ export function normaliseStyle(s: any, type: MarkupType): MarkupStyle {
     arrowEnd: LINE_ENDS.includes(s.arrowEnd) ? s.arrowEnd : d.arrowEnd,
     fontSize: fin(s.fontSize) ? Math.max(4, Math.min(144, s.fontSize)) : d.fontSize,
     textColor: colour(s.textColor, d.textColor),
+    // optional: only present when set, so older markups stay exactly as they were
+    ...(fin(s.fillOpacity) ? { fillOpacity: Math.max(0, Math.min(1, s.fillOpacity)) } : {}),
+    ...(s.blend === 'multiply' || s.blend === 'normal' ? { blend: s.blend as 'normal' | 'multiply' } : {}),
   };
 }
 

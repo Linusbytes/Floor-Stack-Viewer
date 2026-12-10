@@ -203,6 +203,18 @@ export function boxEdgePoint(b: [number, number, number, number], p: Pt): Pt {
 }
 
 export function drawOne(ctx: CanvasRenderingContext2D, m: Markup, sp: Pt[], sinks: Pt[][] | undefined, k: number, focus: boolean): void {
+  if (m.style.blend !== 'multiply') return drawBody(ctx, m, sp, sinks, k, focus);
+  // Multiply (as PDF-XChange's Blend Mode): the shade darkens the drawing below it, so linework and text stay readable.
+  const op = ctx.globalCompositeOperation;
+  ctx.globalCompositeOperation = 'multiply';
+  try {
+    drawBody(ctx, m, sp, sinks, k, focus);
+  } finally {
+    ctx.globalCompositeOperation = op;
+  }
+}
+
+function drawBody(ctx: CanvasRenderingContext2D, m: Markup, sp: Pt[], sinks: Pt[][] | undefined, k: number, focus: boolean): void {
   const st = m.style;
   const lw = Math.max(st.width > 0 ? 0.8 : 0, st.width * k);
   ctx.lineWidth = lw;

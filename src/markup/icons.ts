@@ -22,6 +22,8 @@ export const ICONS: Record<string, string> = {
   distance: svg(`<path d="M2 12h14M2 9v6M16 9v6" stroke="${B}" stroke-width="1.7"/><path d="M5 6h8" stroke="${B}" stroke-dasharray="1.5 1.5"/>`),
   perimeter: svg(`<path d="M2 14l3-9 6 2 5-4" fill="none" stroke="${B}" stroke-width="1.7"/><circle cx="2" cy="14" r="1.4" fill="${B}"/><circle cx="16" cy="3" r="1.4" fill="${B}"/>`),
   area: svg(`<path d="M3 5l7-2 5 5-3 7H4z" fill="${B}" fill-opacity="0.3" stroke="${B}" stroke-width="1.6"/>`),
+  shade: svg(`<path d="M3 5l7-2 5 5-3 7H4z" fill="#2f9e44" fill-opacity="0.55" stroke="#2f9e44" stroke-width="1.2"/>`),
+  measureOn: svg(`<text x="9" y="13" text-anchor="middle" font-size="10" font-weight="700" font-family="system-ui,sans-serif" fill="${B}">m²</text>`),
   calibrate: svg(`<path d="M2 13h14v3H2z" fill="none" stroke="${B}" stroke-width="1.4"/><path d="M5 13v-2M8 13v-3M11 13v-2M14 13v-3M3 5l4 4M3 9l4-4" stroke="${B}" stroke-width="1.4"/>`),
   eraser: svg(`<path d="M3 12l7-8 5 5-6 6H6z" fill="#ffc9c9" stroke="${K}" stroke-width="1.4"/><path d="M6 9l5 5M8 16h8" stroke="${K}" stroke-width="1.4"/>`),
   undo: svg(`<path d="M6 4L2.5 7.5 6 11" fill="none" stroke="${K}" stroke-width="1.7"/><path d="M3 7.5h7a4.5 4.5 0 010 9H7" fill="none" stroke="${K}" stroke-width="1.7"/>`),

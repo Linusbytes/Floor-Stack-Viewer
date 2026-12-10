@@ -15,6 +15,7 @@ import {
   nowIso,
   parseMarkupFile,
   serializeMarkups,
+  shadeDefaults,
   toolDefaults,
   type Markup,
   type MarkupStyle,
@@ -37,6 +38,10 @@ export interface MarkupPrefs {
   discipline: string;
   /** snap measurements to the drawing's linework */
   snap: boolean;
+  /** Area tool: measure (m² label) or shade (a plain filled polygon that only demarcates) */
+  areaMode?: 'measure' | 'shade';
+  /** "Set as default" style of the shade */
+  shadeStyle?: MarkupStyle;
 }
 
 const PREFS_DEFAULT: MarkupPrefs = {
@@ -282,6 +287,21 @@ export function styleFor(type: MarkupType): MarkupStyle {
   return { ...(MK.prefs.defaults[type] ?? toolDefaults(type)) };
 }
 
+/** The area tool draws shades (no measurement) instead of measured areas. */
+export function shadeMode(): boolean {
+  return MK.prefs.areaMode === 'shade';
+}
+export function shadeStyle(): MarkupStyle {
+  return { ...(MK.prefs.shadeStyle ?? shadeDefaults()) };
+}
+/** Switch the area tool between measure and shade (keeps the tool active with the mode's style). */
+export function setAreaMode(mode: 'measure' | 'shade'): void {
+  MK.prefs.areaMode = mode;
+  savePrefs();
+  if (MK.tool === 'area') MK.toolStyle = mode === 'shade' ? shadeStyle() : styleFor('area');
+  markupsChanged();
+}
+
 export function addMarkup(type: MarkupType, pts: Pt[], extra: Partial<Markup> = {}): Markup {
   const level = S.levels[S.focus];
   const now = nowIso();
@@ -349,7 +369,7 @@ export function select(ids: string[]): void {
 export function setTool(t: Tool | null): void {
   if (MK.tool === t) t = null;
   MK.tool = t;
-  MK.toolStyle = t && t !== 'eraser' && t !== 'calibrate' ? styleFor(t) : null;
+  MK.toolStyle = t && t !== 'eraser' && t !== 'calibrate' ? (t === 'area' && shadeMode() ? shadeStyle() : styleFor(t)) : null;
   if (t) MK.selected = [];
   document.body.dataset.tool = t ?? '';
   markupsChanged();
