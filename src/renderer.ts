@@ -9,6 +9,7 @@ import { drawMarkups } from './markup/draw.ts';
 import { drawToolOverlay } from './markup/tools.ts';
 import { drawSearchHits } from './search/searchUi.ts';
 import { SHARP_FROM, SharpPass, type SharpWant } from './sharp.ts';
+import { onThinLines, thinLines } from './lineWeights.ts';
 import {
   S,
   alignMat,
@@ -113,6 +114,10 @@ export class Renderer {
       this.sharp = new SharpPass(gl, S.base, S.project.dpi, () => this.request());
     }
     on('render', () => this.request());
+    onThinLines(() => {
+      this.sharp?.reset();
+      this.request();
+    });
     new ResizeObserver(() => this.request()).observe(canvas);
   }
 
@@ -186,6 +191,16 @@ export class Renderer {
       if (!(await settle(timeoutMs)) && this.boost > 1) {
         this.boost = 1;
         await settle(1500);
+      }
+      if (thinLines() && this.sharp) {
+        // line weights off: the tiles carry the PDF's line weights, so the capture is drawn from the PDFs
+        const t0 = performance.now();
+        const list: SharpWant[] = this.drawn.filter((d) => d.alpha > 0.03).slice(0, 8);
+        const W = this.canvas.width, H = this.canvas.height;
+        this.sharp.want(list, W, H, { margin: 0, maxPx: W * H * 1.05, hair: this.boost });
+        while (this.sharp.busy > 0 && performance.now() - t0 < timeoutMs) await new Promise((r) => setTimeout(r, 80));
+        this.frames++;
+        this.draw();
       }
       const canvas = document.createElement('canvas');
       canvas.width = this.canvas.width;
@@ -358,7 +373,7 @@ export class Renderer {
   private sharpen(): void {
     if (!this.sharp || !this.gl?.ok || this.hold || S.anim || view3dOn() || this.boost !== 1) return;
     const list: SharpWant[] = this.drawn.filter((d) => d.alpha > 0.03).slice(0, 6);
-    if (!list.some((w) => Math.hypot(w.m[0], w.m[1]) > SHARP_FROM)) {
+    if (!thinLines() && !list.some((w) => Math.hypot(w.m[0], w.m[1]) > SHARP_FROM)) {
       this.sharp.want([], this.canvas.width, this.canvas.height);
       return;
     }

@@ -9,6 +9,7 @@
 // sharpens in a fraction of a second.
 import type { Mat } from './affine.ts';
 import type { GLSheets } from './glsheets.ts';
+import { thinLines } from './lineWeights.ts';
 import type { SheetInfo } from './types.ts';
 
 type PdfJs = typeof import('pdfjs-dist');
@@ -26,6 +27,41 @@ interface Job {
   m: Mat;
   cancelled: boolean;
   task: { cancel(): void } | null;
+  /** rendered with line weights off: strokes this many device px wide (0 = as in the PDF) */
+  hair: number;
+}
+
+/** Options of a request (snapshots): no margin, a larger patch, thicker hairlines for the higher resolution. */
+export interface SharpOpts {
+  margin?: number;
+  maxPx?: number;
+  hair?: number;
+}
+
+/** Below this scale no patch is made; with line weights off the sheets are re-drawn at every zoom. */
+const sharpFrom = (): number => (thinLines() ? 0 : SHARP_FROM);
+
+/**
+ * Makes every stroke of a pdf.js render a hairline of `hair` device px: the width is set just
+ * before each stroke from the transform in force, so it holds whatever pdf.js scales by.
+ */
+function hairlines(ctx: CanvasRenderingContext2D, hair: number): void {
+  const proto = CanvasRenderingContext2D.prototype;
+  const width = (c: CanvasRenderingContext2D) => {
+    const t = c.getTransform();
+    const s = Math.sqrt(Math.abs(t.a * t.d - t.b * t.c)) || 1;
+    return hair / s;
+  };
+  const wrap = <A extends unknown[]>(fn: (this: CanvasRenderingContext2D, ...a: A) => void) =>
+    function (this: CanvasRenderingContext2D, ...a: A): void {
+      const lw = this.lineWidth;
+      this.lineWidth = width(this);
+      fn.apply(this, a);
+      this.lineWidth = lw;
+    };
+  ctx.stroke = wrap(proto.stroke as (this: CanvasRenderingContext2D, ...a: unknown[]) => void) as CanvasRenderingContext2D['stroke'];
+  ctx.strokeRect = wrap(proto.strokeRect);
+  ctx.strokeText = wrap(proto.strokeText as (this: CanvasRenderingContext2D, ...a: unknown[]) => void) as CanvasRenderingContext2D['strokeText'];
 }
 
 interface Region {
@@ -61,6 +97,7 @@ export class SharpPass {
   private W = 1;
   private H = 1;
   private failed = new Set<string>();
+  private opts: SharpOpts = {};
 
   private lib: Promise<PdfJs> | null = null;
   private docs = new Map<string, { doc: Promise<PdfDoc>; used: number }>();
@@ -77,10 +114,11 @@ export class SharpPass {
    * Says which sheets should be sharp for the settled view, most important first.
    * Anything queued or running for an older view is dropped.
    */
-  want(list: SharpWant[], W: number, H: number): void {
+  want(list: SharpWant[], W: number, H: number, opts: SharpOpts = {}): void {
     this.W = W;
     this.H = H;
-    const usable = list.filter((w) => w.sheet.pdf && !this.failed.has(w.sheet.id) && Math.hypot(w.m[0], w.m[1]) > SHARP_FROM && !this.gl.hasPatch(w.sheet, w.m));
+    this.opts = opts;
+    const usable = list.filter((w) => w.sheet.pdf && !this.failed.has(w.sheet.id) && Math.hypot(w.m[0], w.m[1]) > sharpFrom() && !this.gl.hasPatch(w.sheet, w.m));
     this.gl.trimPatches(new Set(list.map((w) => w.sheet.id)), PATCH_BUDGET);
     for (const job of [...this.jobs.values()]) if (!job.cancelled && !usable.some((w) => w.sheet.id === job.sheet.id && same(w.m, job.m))) this.drop(job);
     this.queue = usable.filter((w) => ![...this.jobs.values()].some((j) => !j.cancelled && j.sheet.id === w.sheet.id));
@@ -92,6 +130,13 @@ export class SharpPass {
     this.queue = [];
     for (const job of [...this.jobs.values()]) this.drop(job);
     this.busy = 0;
+  }
+
+  /** Line weights were switched: everything rendered so far is the wrong kind. */
+  reset(): void {
+    this.cancel();
+    this.gl.dropAllPatches();
+    this.failed.clear();
   }
 
   private drop(job: Job): void {
@@ -111,7 +156,8 @@ export class SharpPass {
     const cs = [toSheet(0, 0), toSheet(this.W, 0), toSheet(0, this.H), toSheet(this.W, this.H)];
     let x0 = Math.min(...cs.map((c) => c[0])), x1 = Math.max(...cs.map((c) => c[0]));
     let y0 = Math.min(...cs.map((c) => c[1])), y1 = Math.max(...cs.map((c) => c[1]));
-    const mx = (x1 - x0) * MARGIN, my = (y1 - y0) * MARGIN;
+    const margin = this.opts.margin ?? MARGIN;
+    const mx = (x1 - x0) * margin, my = (y1 - y0) * margin;
     x0 = Math.max(0, Math.floor(x0 - mx));
     y0 = Math.max(0, Math.floor(y0 - my));
     x1 = Math.min(sheet.width, Math.ceil(x1 + mx));
@@ -119,8 +165,8 @@ export class SharpPass {
     if (x1 <= x0 || y1 <= y0) return null;
     // resolution: that of the screen, less only if the patch would be too large for the GPU
     const cap = this.gl.maxTexture;
-    const scale = Math.min(scale0, cap / (x1 - x0), cap / (y1 - y0), Math.sqrt(MAX_PATCH_PX / ((x1 - x0) * (y1 - y0))));
-    if (scale < SHARP_FROM) return null;
+    const scale = Math.min(scale0, cap / (x1 - x0), cap / (y1 - y0), Math.sqrt((this.opts.maxPx ?? MAX_PATCH_PX) / ((x1 - x0) * (y1 - y0))));
+    if (scale < sharpFrom()) return null;
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale, pw: Math.max(1, Math.round((x1 - x0) * scale)), ph: Math.max(1, Math.round((y1 - y0) * scale)) };
   }
 
@@ -129,12 +175,12 @@ export class SharpPass {
       const w = this.queue.shift()!;
       const reg = this.region(w.sheet, w.m);
       if (!reg) continue;
-      const job: Job = { id: ++this.seq, sheet: w.sheet, m: w.m, cancelled: false, task: null };
+      const job: Job = { id: ++this.seq, sheet: w.sheet, m: w.m, cancelled: false, task: null, hair: thinLines() ? (this.opts.hair ?? 1) : 0 };
       this.jobs.set(job.id, job);
       const t0 = performance.now();
       this.render(job, reg)
         .then((canvas) => {
-          if (canvas && !job.cancelled) this.done(job, reg, canvas, performance.now() - t0);
+          if (canvas && !job.cancelled && (job.hair > 0) === thinLines()) this.done(job, reg, canvas, performance.now() - t0);
           if (canvas) canvas.width = canvas.height = 0;
         })
         .catch((err) => {
@@ -194,6 +240,7 @@ export class SharpPass {
     const ctx = canvas.getContext('2d', { alpha: false })!;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, reg.pw, reg.ph);
+    if (job.hair > 0) hairlines(ctx, job.hair);
     const task = page.render({ canvasContext: ctx, viewport, intent: 'display' });
     job.task = task;
     try {

@@ -363,6 +363,11 @@ export class GLSheets {
     }
   }
 
+  dropAllPatches(): void {
+    for (const id of [...this.patches.keys()]) this.dropPatch(id);
+    this.gen++;
+  }
+
   trimPatches(keep: Set<string>, budgetBytes: number): void {
     let total = 0;
     for (const p of this.patches.values()) total += p.bytes;

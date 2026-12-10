@@ -414,3 +414,10 @@ body[data-tool]:not([data-tool='']) #stage::after { content: ''; position: absol
 .is-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px 8px; }
 .is-grid .f { display: flex; flex-direction: column; gap: 1px; font-size: 11px; color: var(--dim); }
 .is-editor .cm-detail { margin-left: 0; }
+
+/* line weights toggle (Ctrl+5): a quiet control at the foot of the side bar */
+#side-foot { flex: none; display: flex; justify-content: flex-end; padding: 3px 6px; border-top: 1px solid var(--line); }
+.lw-btn { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px; border: 1px solid transparent; border-radius: 4px; background: none; color: inherit; opacity: 0.45; cursor: pointer; font-size: 10px; }
+.lw-btn kbd { font: inherit; }
+.lw-btn:hover { opacity: 0.9; border-color: var(--line); }
+.lw-btn.on { opacity: 1; color: #4dabf7; border-color: #4dabf7; }

@@ -1,5 +1,6 @@
 import * as A from './actions.ts';
 import { aidButtons, aidStatus } from './aids.ts';
+import { thinLines } from './lineWeights.ts';
 import { notesPanels, statusHint } from './notesUi.ts';
 import { updateRail as drawRail } from './rail.ts';
 import { FIELDS } from './register.ts';
@@ -468,6 +469,7 @@ export function updateStatus(): void {
   const parts = [`${S.levels[S.focus]}`, `zoom ${pct(S.view.zoom)}`];
   if (S.cursor) parts.push(`X ${fmt(S.cursor[0], 0)}  Y ${fmt(S.cursor[1], 0)}`);
   parts.push(...aidStatus()); // crosshair, diff view, 3D view
+  if (thinLines()) parts.push('hairlines (Ctrl+5)');
   if (S.mode === 'edit') parts.push('EDIT: click to add · click a faded marker to continue it here · drag to move · I include · Del delete');
   if (S.mode === 'align') parts.push(`ALIGN: click to set P${S.alignSlot + 1}`);
   const note = statusHint(); // comment placement

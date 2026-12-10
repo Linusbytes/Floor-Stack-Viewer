@@ -36,6 +36,7 @@ import { clearSearch, initSearch, openSearch, refreshSearch } from './search/sea
 import { currentTab, initTabs, onTabShown, showTab } from './sideTabs.ts';
 import { bindSnapshot, captureMarkup, snapshot } from './snapshot.ts';
 import { alignMat } from './state.ts';
+import { initLineWeights, lineWeightsKey } from './lineWeights.ts';
 
 interface Local {
   base: string;
@@ -131,6 +132,7 @@ async function boot(): Promise<void> {
   initLens(canvas, () => renderer.request()); // spyglass lens, swipe
   initOrient(canvas); // floor badge and colour legend, locator, scale bar
   initMarkupUi(renderer, canvas); // markup tools, comment list, issues, search, snapshot
+  initLineWeights(document.getElementById('side')); // Ctrl+5 hairlines, small toggle at the foot of the side bar
   renderer.request();
   if (stale) toast('The project files changed on disk, so they replaced older unsaved local edits.');
   (window as any).fsv = { S, A, renderer, Notes, MK }; // for debugging from the console
@@ -396,6 +398,11 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     if (mod && k === 'f') {
       showTab('search');
       openSearch();
+      e.preventDefault();
+      return;
+    }
+    if (lineWeightsKey(e)) {
+      // Ctrl+5: line weights on / off (hairlines), as in PDF-XChange
       e.preventDefault();
       return;
     }
