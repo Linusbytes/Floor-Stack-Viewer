@@ -10,7 +10,7 @@ import { drawToolOverlay } from './markup/tools.ts';
 import { drawSearchHits } from './search/searchUi.ts';
 import { SHARP_FROM, SharpPass, type SharpWant } from './sharp.ts';
 import { onThinLines, thinLines } from './lineWeights.ts';
-import { warmSheets } from './pdfdocs.ts';
+import { holdWarmWhile, pdfUserBusy, warmSheets } from './pdfdocs.ts';
 import {
   S,
   alignMat,
@@ -118,6 +118,8 @@ export class Renderer {
       this.sharp = new SharpPass(gl, S.base, S.project.dpi, () => this.request());
     }
     on('render', () => this.request());
+    // background PDF warm-up only while what is on screen is complete and sharp
+    holdWarmWhile(() => !this.complete || (this.sharp?.busy ?? 0) > 0 || this.hold);
     onThinLines(() => {
       this.sharp?.reset();
       this.request();
@@ -328,6 +330,7 @@ export class Renderer {
     if (sig !== this.viewSig) {
       this.viewSig = sig;
       this.sharp?.cancel();
+      pdfUserBusy(900); // the view is moving: background PDF warm-up waits
     }
     gl.begin(this.canvas.width, this.canvas.height);
     this.drawn = [];

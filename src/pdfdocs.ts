@@ -52,6 +52,12 @@ let running = false;
 let busyUntil = 0;
 let listening = false;
 
+let screenBusy: () => boolean = () => false;
+/** Warm-up never starts a sheet while this says the screen is still loading or sharpening. */
+export function holdWarmWhile(fn: () => boolean): void {
+  screenBusy = fn;
+}
+
 /** The user is interacting: warm-up work waits until they stop. */
 export function pdfUserBusy(ms = 600): void {
   busyUntil = performance.now() + ms;
@@ -83,8 +89,8 @@ async function pump(): Promise<void> {
   try {
     while (queue.length) {
       await idle();
-      if (performance.now() < busyUntil) {
-        await new Promise((r) => setTimeout(r, busyUntil - performance.now()));
+      if (performance.now() < busyUntil || screenBusy()) {
+        await new Promise((r) => setTimeout(r, Math.max(150, busyUntil - performance.now())));
         continue;
       }
       const w = queue.shift()!;
