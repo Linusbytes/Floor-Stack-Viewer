@@ -135,6 +135,7 @@ export class Renderer {
       // 125 % / 150 % display scaling, and the browser then stretches the whole picture (soft everywhere)
       const box = entries[entries.length - 1]?.devicePixelContentBoxSize?.[0];
       this.devBox = box ? { w: box.inlineSize, h: box.blockSize, dpr: window.devicePixelRatio || 1 } : null;
+      this.cssW = -1;
       this.request();
     });
     try {
@@ -154,11 +155,22 @@ export class Renderer {
     }
   }
 
+  // The canvas's CSS size is read many times a frame; asking the element each time makes the browser lay the
+  // page out again whenever anything changed (the status bar's text, a ribbon button). It is kept until the
+  // ResizeObserver says the canvas changed size.
+  private cssW = -1;
+  private cssH = -1;
   get width(): number {
-    return this.canvas.clientWidth;
+    if (this.cssW < 0) this.readCssSize();
+    return this.cssW;
   }
   get height(): number {
-    return this.canvas.clientHeight;
+    if (this.cssW < 0) this.readCssSize();
+    return this.cssH;
+  }
+  private readCssSize(): void {
+    this.cssW = this.canvas.clientWidth;
+    this.cssH = this.canvas.clientHeight;
   }
 
   toBuilding(sx: number, sy: number): Pt {
@@ -245,8 +257,21 @@ export class Renderer {
     }
   }
 
+  private seenFocus = -1;
+  private stepAt = 0;
+  private stepGap = Infinity;
+
   private frame(now: number): void {
     if (this.hold) return;
+    if (S.focus !== this.seenFocus) {
+      // The level changed. pdf.js draws on this thread, so what it is still drawing for the level just left
+      // would take time from this step's frames: only work for the level arrived at carries on.
+      this.seenFocus = S.focus;
+      this.stepGap = now - this.stepAt;
+      this.stepAt = now;
+      const here = S.levels[S.focus];
+      this.sharp?.keepOnly((sheet) => sheet.level === here);
+    }
     const a = S.anim;
     if (a) {
       const p = Math.max(0, Math.min(1, (now - a.start) / TRANSITION_MS));
@@ -268,7 +293,10 @@ export class Renderer {
         clearTimeout(this.sharpTimer);
         this.sharpTimer = window.setTimeout(() => this.runSharpen(), 130);
       } else if (!this.sharpTimer) {
-        this.sharpTimer = window.setTimeout(() => this.runSharpen(), 60);
+        // stepping through levels quickly (less than half a second apart): the user is passing through, so the
+        // re-render waits a little longer for the stop instead of starting and being thrown away at every floor
+        const passing = this.stepGap < 500 && now - this.stepAt < 1200;
+        this.sharpTimer = window.setTimeout(() => this.runSharpen(), passing ? 340 : 60);
       }
       this.warmTimer ||= window.setTimeout(() => this.warm(), 400);
     }

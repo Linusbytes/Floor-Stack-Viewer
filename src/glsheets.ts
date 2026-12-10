@@ -52,7 +52,8 @@ export interface Patch {
 
 interface Tile {
   tex: WebGLTexture | null;
-  img: HTMLImageElement | null;
+  /** cancels the download while the tile is still on its way */
+  abort: AbortController | null;
   /** an uploaded drawing's tile, made in the browser */
   bmp: ImageBitmap | null;
   /** 0 loading, 1 decoded and waiting for upload, 2 on the GPU, 3 failed */
@@ -277,7 +278,10 @@ export class GLSheets {
     for (const t of this.tiles.values()) t.tex = null;
     this.tiles.clear();
     this.uploads = [];
+    this.unconfirmed = [];
+    this.fence = null;
     this.patches.clear();
+    this.shelf.clear();
     this.onGpu = 0;
   }
 
@@ -287,14 +291,13 @@ export class GLSheets {
     if (t) {
       t.used = this.frame;
       if (pin) t.pinned = true;
-      if (!ahead && t.state === 0 && t.img && t.img.fetchPriority !== 'high') t.img.fetchPriority = 'high';
       return t;
     }
     if (!fetch) return null;
     if (sheet.local) {
       // an uploaded drawing: the tile is made from the file (local/localsheets.ts), not downloaded
       this.localSheets.set(sheet.id, sheet);
-      const lt: Tile = { tex: null, img: null, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
+      const lt: Tile = { tex: null, abort: null, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
       this.tiles.set(key, lt);
       this.pending++;
       localTile(sheet, level, c, r)
@@ -317,27 +320,34 @@ export class GLSheets {
         .finally(() => this.pending--);
       return lt;
     }
-    const img = new Image();
-    t = { tex: null, img, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
+    // Fetched as a blob and decoded straight to an ImageBitmap: the decoding happens off this thread and the
+    // bitmap is ready for the GPU. (An <img> handed to texImage2D was converted on this thread at upload time,
+    // about 6 ms a tile in a profile of zooming; createImageBitmap(img) only moved that cost.)
+    const abort = new AbortController();
+    t = { tex: null, abort, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
     this.tiles.set(key, t);
     const entry = t;
     this.pending++;
-    img.decoding = 'async';
     // what is on screen now first; tiles fetched ahead (other levels, base pyramid) behind it
-    img.fetchPriority = ahead ? 'low' : 'high';
-    img.src = `${this.baseUrl}${sheet.tiles}/${level}/${c}_${r}.${sheet.format}`;
-    img
-      .decode()
-      .then(() => {
+    window.fetch(`${this.baseUrl}${sheet.tiles}/${level}/${c}_${r}.${sheet.format}`, { signal: abort.signal, priority: ahead ? 'low' : 'high' } as RequestInit)
+      .then((res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        return res.blob();
+      })
+      .then((blob) => createImageBitmap(blob))
+      .then((bmp) => {
+        entry.abort = null;
+        if (this.tiles.get(key) !== entry || entry.state !== 0) return bmp.close();
+        entry.bmp = bmp;
         entry.state = 1;
-        entry.w = img.naturalWidth;
-        entry.h = img.naturalHeight;
+        entry.w = bmp.width;
+        entry.h = bmp.height;
         this.uploads.push(entry);
         this.onLoad();
       })
       .catch(() => {
         entry.state = 3;
-        entry.img = null;
+        entry.abort = null;
       })
       .finally(() => {
         this.pending--;
@@ -348,53 +358,107 @@ export class GLSheets {
   /** Cancels downloads of tiles nobody has asked for in a while (the view moved on), so new ones are not queued behind them. */
   private dropStale(): void {
     for (const t of [...this.tiles.values()]) {
-      if (t.state !== 0 || t.pinned || !t.img || this.frame - t.used < STALE_FRAMES) continue;
-      const img = t.img;
-      t.img = null;
+      if (t.state !== 0 || t.pinned || !t.abort || this.frame - t.used < STALE_FRAMES) continue;
+      const abort = t.abort;
+      t.abort = null;
       t.state = 3;
       this.tiles.delete(t.key); // asked for again later, it starts afresh
-      img.removeAttribute('src'); // aborts the request; decode() rejects, which settles `pending`
+      abort.abort(); // the request stops; its promise rejects, which settles `pending`
     }
   }
 
+  /** uploaded in the last frame and not yet confirmed by the GPU (see upload) */
+  private unconfirmed: { t: Tile; tex: WebGLTexture; replaces: boolean }[] = [];
+  private oddErrors = 0;
+  /** WebGL 2: signals when the GPU has finished the unconfirmed batch, so asking about it does not wait */
+  private fence: WebGLSync | null = null;
+  private fenceWaits = 0;
+
+  /**
+   * Uploads decoded tiles for up to `budgetMs`, and confirms those of the frame before.
+   *
+   * WebGL reports a texture the GPU did not take only through getError(), and a failed texture samples as
+   * black, so every upload has to be checked. But getError() waits for the GPU process to finish what it was
+   * sent: asked straight after each upload (as it was, twice a tile) the waiting cost as much as the uploads.
+   * So a batch is uploaded in one frame and asked about in a later one, once a fence placed after it says the
+   * GPU has finished (WebGL 1 has no fences: there it is asked at the start of the next frame). Its tiles are
+   * drawn from then on: a tile appears a frame or two later and no frame waits for the GPU.
+   */
   private upload(budgetMs: number): void {
-    const t0 = performance.now();
-    let n = 0;
-    while (this.uploads.length && (n < 2 || performance.now() - t0 < budgetMs)) {
-      const t = this.uploads.shift()!;
-      const src = t.img ?? t.bmp;
-      if (t.state === 2 && t.bmp) {
-        // a tile first shown enlarged, now rendered from the file: the new picture takes the old one's place
-        const tex = this.texture(t.bmp);
-        t.bmp.close();
-        t.bmp = null;
-        if (tex) {
-          this.gl!.deleteTexture(t.tex);
-          t.tex = tex;
-          this.gen++;
-          n++;
-        }
-        continue;
+    const gl = this.gl!;
+    if (this.unconfirmed.length && this.fence) {
+      const g2 = gl as WebGL2RenderingContext;
+      // not finished yet: look again next frame (after half a second of that, ask anyway)
+      if (g2.clientWaitSync(this.fence, 0, 0) === g2.TIMEOUT_EXPIRED && ++this.fenceWaits < 30) {
+        this.onLoad();
+        return;
       }
-      if (t.state === 1 && src) {
-        const tex = this.texture(src);
-        t.img = null;
-        t.bmp?.close();
-        t.bmp = null;
-        if (!tex) {
-          // the GPU had no room: forget the tile, it is fetched (from the browser cache) and tried again later
-          t.state = 3;
-          this.tiles.delete(t.key);
-          continue;
+      g2.deleteSync(this.fence);
+      this.fence = null;
+    }
+    if (this.unconfirmed.length) {
+      const batch = this.unconfirmed;
+      this.unconfirmed = [];
+      const err = gl.getError();
+      const lost = gl.isContextLost();
+      if (err !== gl.NO_ERROR || lost) {
+        // none of the batch is kept: the tiles are forgotten, fetched again (from the browser cache) and tried later
+        for (const { t, tex, replaces } of batch) {
+          gl.deleteTexture(tex);
+          if (!replaces && this.tiles.get(t.key) === t) {
+            t.state = 3;
+            this.tiles.delete(t.key);
+          }
         }
-        t.tex = tex;
-        t.state = 2;
-        this.onGpu++;
+        // out of memory: keep less from now on. Another error may have come from a draw call in between: the
+        // batch is simply tried again, and only if that keeps happening is it treated as a lack of memory.
+        if (lost || err === gl.OUT_OF_MEMORY || ++this.oddErrors >= 3) {
+          this.oddErrors = 0;
+          this.lowMemory(err === gl.OUT_OF_MEMORY ? 'GPU out of memory' : `WebGL error ${err}`);
+        }
+      } else {
+        this.oddErrors = 0;
+        for (const { t, tex, replaces } of batch) {
+          if (this.tiles.get(t.key) !== t) {
+            gl.deleteTexture(tex); // the sheet was removed meanwhile
+            continue;
+          }
+          if (replaces) gl.deleteTexture(t.tex);
+          else {
+            t.state = 2;
+            this.onGpu++;
+          }
+          t.tex = tex;
+        }
         this.gen++;
-        n++;
       }
     }
-    if (this.uploads.length) this.onLoad();
+    const t0 = performance.now();
+    const made: { t: Tile; tex: WebGLTexture; replaces: boolean }[] = [];
+    while (this.uploads.length && (made.length < 2 || performance.now() - t0 < budgetMs)) {
+      const t = this.uploads.shift()!;
+      // state 2 with a bitmap: a tile first shown enlarged, now rendered from the file, takes the old one's place
+      const replaces = t.state === 2 && !!t.bmp;
+      const src = replaces || t.state === 1 ? t.bmp : null;
+      if (!src) continue;
+      const tex = gl.createTexture();
+      if (tex) this.fill(gl, tex, src);
+      src.close();
+      t.bmp = null;
+      if (tex) made.push({ t, tex, replaces });
+      else if (!replaces) {
+        t.state = 3;
+        this.tiles.delete(t.key);
+      }
+    }
+    this.unconfirmed = made;
+    if (made.length && this.gl2) {
+      const g2 = gl as WebGL2RenderingContext;
+      this.fence = g2.fenceSync(g2.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      this.fenceWaits = 0;
+      gl.flush();
+    }
+    if (this.uploads.length || made.length) this.onLoad();
   }
 
   /**
@@ -422,6 +486,7 @@ export class GLSheets {
     this.memScale = Math.max(MEM_FLOOR, this.memScale * 0.6);
     if (this.memScale !== was) console.warn(`WebGL compositor: ${why}; keeping less in GPU memory (x${this.memScale.toFixed(2)})`);
     this.dropAllPatches();
+    this.dropShelf();
     this.evict();
   }
 
@@ -534,10 +599,10 @@ export class GLSheets {
    * `scale` (the resolution a new one would get), and, if it was made on the pixel grid, it is still on it.
    * Otherwise the patch may still be drawn (better than tiles) but a new one is worth rendering.
    */
-  exactPatch(sheet: SheetInfo, m: Mat, scale: number): boolean {
+  exactPatch(sheet: SheetInfo, m: Mat, scale: number, onShelf = false): boolean {
     const vis = this.visible(sheet, m);
     if (!vis) return true;
-    const p = this.patches.get(sheet.id);
+    const p = (onShelf ? this.shelf : this.patches).get(sheet.id);
     if (!p || Math.abs(p.scale / scale - 1) > 1e-4) return false;
     const eps = 0.5 / scale;
     if (vis[0] < p.x - eps || vis[1] < p.y - eps || vis[2] > p.x + p.w + eps || vis[3] > p.y + p.h + eps) return false;
@@ -571,6 +636,48 @@ export class GLSheets {
     this.gen++;
   }
 
+  // ---- the shelf: patches of the other line-weight kind (Ctrl+5) ----
+  // Switching line weights used to delete every patch, so each switch waited for pdf.js again (seconds).
+  // The patches of the kind not on screen are kept here instead, and the sharp pass can prepare them in idle
+  // time, so a switch only exchanges the two sets.
+  private shelf = new Map<string, Patch>();
+
+  /** Line weights were switched: the shelved kind goes on screen, the shown kind onto the shelf (within `budgetBytes`). */
+  swapPatches(budgetBytes: number): void {
+    [this.patches, this.shelf] = [this.shelf, this.patches];
+    budgetBytes *= this.memScale;
+    let total = 0;
+    for (const p of this.shelf.values()) total += p.bytes;
+    for (const [id, p] of [...this.shelf.entries()].sort((a, b) => a[1].used - b[1].used)) {
+      if (total <= budgetBytes) break;
+      total -= p.bytes;
+      this.dropShelfPatch(id);
+    }
+    this.gen++;
+  }
+
+  /** Keeps a patch of the kind that is not on screen; false if the GPU did not take it. */
+  setShelfPatch(id: string, src: TexImageSource, x: number, y: number, w: number, h: number, scale: number, pw: number, ph: number, grid = false): boolean {
+    if (!this.ok) return false;
+    this.dropShelfPatch(id);
+    const tex = this.texture(src);
+    if (!tex) return false;
+    this.shelf.set(id, { tex, x, y, w, h, scale, bytes: pw * ph * 4, used: this.frame, grid });
+    return true;
+  }
+
+  dropShelfPatch(id: string): void {
+    const p = this.shelf.get(id);
+    if (p) {
+      this.gl?.deleteTexture(p.tex);
+      this.shelf.delete(id);
+    }
+  }
+
+  private dropShelf(): void {
+    for (const id of [...this.shelf.keys()]) this.dropShelfPatch(id);
+  }
+
   private localSheets = new Map<string, SheetInfo>();
 
   /** A tile of an uploaded drawing that was shown enlarged now exists rendered from the file: swap it in. */
@@ -593,6 +700,7 @@ export class GLSheets {
   /** Forgets every picture of a sheet (its file was replaced or removed). */
   forgetSheet(id: string): void {
     this.dropPatch(id);
+    this.dropShelfPatch(id);
     for (const [k, t] of [...this.tiles]) {
       if (!k.startsWith(id + '/')) continue;
       if (t.tex) {

@@ -5,6 +5,11 @@
 import { emit, store } from './state.ts';
 
 let thin = false;
+/** Ctrl+5 has been used on this computer: the sharp pass then keeps the other kind ready (see sharp.ts) */
+let used = false;
+export function lineWeightsUsed(): boolean {
+  return used;
+}
 let btn: HTMLButtonElement | null = null;
 const subs = new Set<() => void>();
 
@@ -21,6 +26,10 @@ export function setThinLines(on: boolean): void {
   if (on === thin) return;
   thin = on;
   store.set('thinLines', on);
+  if (!used) {
+    used = true;
+    store.set('lineWeightsUsed', true);
+  }
   paint();
   subs.forEach((fn) => fn());
   emit('render', 'status');
@@ -51,6 +60,7 @@ const ICON =
 /** Reads the saved state and puts the small toggle at the bottom of the side bar. */
 export function initLineWeights(side: HTMLElement | null): void {
   thin = store.get<boolean>('thinLines') === true;
+  used = thin || store.get<boolean>('lineWeightsUsed') === true;
   if (side) {
     const foot = document.createElement('div');
     foot.id = 'side-foot';

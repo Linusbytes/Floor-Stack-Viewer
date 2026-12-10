@@ -77,7 +77,9 @@ export function warmSheets(base: string, sheets: SheetInfo[]): void {
     const busy = (): void => pdfUserBusy();
     addEventListener('wheel', busy, { passive: true, capture: true });
     addEventListener('pointerdown', busy, { passive: true, capture: true });
-    addEventListener('pointermove', (e) => e.buttons && busy(), { passive: true, capture: true });
+    // any movement of the mouse, not only a drag: a moving cursor means the user is about to do something, and
+    // the warm-up (pdf.js drawing a whole sheet on this thread) should not share the frames of what follows
+    addEventListener('pointermove', busy, { passive: true, capture: true });
     addEventListener('keydown', busy, { passive: true, capture: true });
   }
   queue = sheets.filter((s) => s.pdf).map((s) => ({ url: sheetPdfUrl(base, s), page: s.page ?? 1 })).filter((w) => !warmed.has(w.url + '#' + w.page));

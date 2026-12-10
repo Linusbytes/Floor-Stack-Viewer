@@ -9,7 +9,7 @@
 // sharpens in a fraction of a second.
 import type { Mat } from './affine.ts';
 import { MEM_FLOOR, type GLSheets } from './glsheets.ts';
-import { thinLines } from './lineWeights.ts';
+import { lineWeightsUsed, thinLines } from './lineWeights.ts';
 import { pdfDoc, sheetPdfUrl } from './pdfdocs.ts';
 import type { SheetInfo } from './types.ts';
 
@@ -105,6 +105,11 @@ export class SharpPass {
   private H = 1;
   private failed = new Set<string>();
   private opts: SharpOpts = {};
+  /** a patch of the other line-weight kind is being prepared in idle time (not counted in `busy`) */
+  priming = false;
+  private primeJob: Job | null = null;
+  private primeTimer = 0;
+  private primeList: SharpWant[] = [];
 
   constructor(gl: GLSheets, base: string, dpi: number, onReady: () => void) {
     this.gl = gl;
@@ -121,6 +126,13 @@ export class SharpPass {
     this.W = W;
     this.H = H;
     this.opts = opts;
+    // snapshots ask with their own size and margins: nothing is prepared for those
+    const next = opts.margin == null && opts.maxPx == null && opts.hair == null ? list : [];
+    // the same request again (a frame that only moved the cursor or brought in a tile): what is being prepared carries on
+    const prev = this.primeList;
+    const again = next.length === prev.length && next.every((w, i) => w.sheet === prev[i].sheet && !!w.always === !!prev[i].always && same(w.m, prev[i].m));
+    if (!again) this.stopPrime();
+    this.primeList = next;
     const usable = list.filter((w) => {
       if (!w.sheet.pdf || this.failed.has(w.sheet.id) || !(w.always || Math.hypot(w.m[0], w.m[1]) > sharpFrom())) return false;
       const reg = this.region(w.sheet, w.m, w.always);
@@ -129,6 +141,7 @@ export class SharpPass {
     this.gl.trimPatches(new Set(list.map((w) => w.sheet.id)), PATCH_BUDGET);
     for (const job of [...this.jobs.values()]) if (!job.cancelled && !usable.some((w) => w.sheet.id === job.sheet.id && same(w.m, job.m))) this.drop(job);
     this.queue = usable.filter((w) => ![...this.jobs.values()].some((j) => !j.cancelled && j.sheet.id === w.sheet.id));
+    if (this.queue.length) this.stopPrime(); // the view's own patches come first
     this.pump();
   }
 
@@ -137,13 +150,75 @@ export class SharpPass {
     this.queue = [];
     for (const job of [...this.jobs.values()]) this.drop(job);
     this.busy = 0;
+    this.stopPrime();
+    this.primeList = [];
   }
 
-  /** Line weights were switched: everything rendered so far is the wrong kind. */
+  /**
+   * Line weights were switched: what is on screen is the wrong kind. The two kinds change places (the other
+   * one is on the shelf if it was shown before or prepared in idle time), so the switch shows at once.
+   */
   reset(): void {
     this.cancel();
-    this.gl.dropAllPatches();
+    this.gl.swapPatches(PATCH_BUDGET / 2);
     this.failed.clear();
+  }
+
+  /** Stops the work for sheets that are no longer wanted soonest (the level changed); the rest carries on. */
+  keepOnly(wanted: (sheet: SheetInfo) => boolean): void {
+    this.queue = this.queue.filter((w) => wanted(w.sheet));
+    for (const job of [...this.jobs.values()]) if (!wanted(job.sheet)) this.drop(job);
+    this.busy = this.queue.length + this.jobs.size;
+    this.stopPrime();
+  }
+
+  private stopPrime(): void {
+    clearTimeout(this.primeTimer);
+    this.primeTimer = 0;
+    if (this.primeJob) {
+      this.primeJob.cancelled = true;
+      this.primeJob.task?.cancel();
+      this.primeJob = null;
+    }
+    this.priming = false;
+  }
+
+  /**
+   * Everything for the view is sharp and nothing moves: render the same sheets in the other line-weight kind
+   * onto the shelf, one at a time, focus floor first. Only once Ctrl+5 has been used on this computer, so
+   * nobody pays for a switch they never make. Any movement of the view stops it (cancel()).
+   */
+  private prime(): void {
+    if (this.busy || this.primeJob || !lineWeightsUsed()) return;
+    const toThin = !thinLines();
+    for (const w of this.primeList) {
+      if (!w.sheet.pdf || this.failed.has(w.sheet.id)) continue;
+      // with line weights shown, a floor that is not in focus is left to its tiles below their resolution
+      if (!toThin && !w.always && Math.hypot(w.m[0], w.m[1]) <= SHARP_FROM) continue;
+      const reg = this.region(w.sheet, w.m, w.always, true);
+      if (!reg || this.gl.exactPatch(w.sheet, w.m, reg.scale, true)) continue;
+      const job: Job = { id: ++this.seq, sheet: w.sheet, m: w.m, cancelled: false, task: null, hair: toThin ? 1 : 0 };
+      this.primeJob = job;
+      this.priming = true;
+      this.render(job, reg)
+        .then((canvas) => {
+          if (canvas && !job.cancelled && (job.hair > 0) !== thinLines()) {
+            // the GPU has no room for it: stop preparing for this view
+            if (!this.gl.setShelfPatch(job.sheet.id, canvas, reg.x, reg.y, reg.w, reg.h, reg.scale, reg.pw, reg.ph, reg.grid)) this.primeList = [];
+          }
+          if (canvas) canvas.width = canvas.height = 0;
+        })
+        .catch(() => {
+          this.primeList = this.primeList.filter((x) => x.sheet !== job.sheet);
+        })
+        .finally(() => {
+          if (this.primeJob !== job) return;
+          this.primeJob = null;
+          this.priming = false;
+          this.prime();
+        });
+      return;
+    }
   }
 
   /** A sheet's file was replaced or removed: what was rendered of it is void. */
@@ -152,6 +227,7 @@ export class SharpPass {
     this.queue = this.queue.filter((w) => w.sheet.id !== sheetId);
     this.failed.delete(sheetId);
     this.gl.dropPatch(sheetId);
+    this.gl.dropShelfPatch(sheetId);
   }
 
   private drop(job: Job): void {
@@ -160,7 +236,7 @@ export class SharpPass {
     this.jobs.delete(job.id);
   }
 
-  private region(sheet: SheetInfo, m: Mat, always = false): Region | null {
+  private region(sheet: SheetInfo, m: Mat, always = false, anyZoom = false): Region | null {
     const scale0 = Math.hypot(m[0], m[1]);
     // visible part of the sheet (the view is a similarity; with rotation the bounding box is used)
     const inv = 1 / (m[0] * m[3] - m[1] * m[2]);
@@ -191,7 +267,7 @@ export class SharpPass {
     // (memScale is 1 unless the GPU has refused memory; then patches are made smaller)
     const maxPx = (this.opts.maxPx ?? MAX_PATCH_PX) * this.gl.memScale;
     const scale = Math.min(scale0, cap / (x1 - x0), cap / (y1 - y0), Math.sqrt(maxPx / ((x1 - x0) * (y1 - y0))));
-    if (scale < sharpFrom() && !always) return null;
+    if (scale < sharpFrom() && !always && !anyZoom) return null;
     // Unrotated and at full screen resolution: put the patch on the device pixel grid, so each of its pixels
     // lands exactly on one screen pixel. Otherwise the GPU blends neighbouring pixels and every line goes soft.
     if (scale === scale0 && Math.abs(m[1]) < 1e-9 && Math.abs(m[2]) < 1e-9 && m[0] > 0 && Math.abs(m[3] - m[0]) < 1e-9 * m[0]) {
@@ -229,6 +305,12 @@ export class SharpPass {
         });
     }
     this.busy = this.queue.length + this.jobs.size;
+    if (!this.busy && this.primeList.length && !this.primeTimer && !this.primeJob && lineWeightsUsed()) {
+      this.primeTimer = window.setTimeout(() => {
+        this.primeTimer = 0;
+        this.prime();
+      }, 400);
+    }
   }
 
   private done(job: Job, reg: Region, source: TexImageSource, ms: number): void {
@@ -252,7 +334,10 @@ export class SharpPass {
     const canvas = document.createElement('canvas');
     canvas.width = reg.pw;
     canvas.height = reg.ph;
-    const ctx = canvas.getContext('2d', { alpha: false })!;
+    // A CPU canvas (willReadFrequently): pdf.js then draws in this process's memory. On a GPU canvas the dense
+    // linework of a sheet made Chrome's GPU process grow from about 300 MB to over 2 GB at some patch sizes and
+    // restart, which loses the WebGL context too (seen on Intel UHD 620). It is no slower: 2.3-2.5 s against 2.5-3.4 s.
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, reg.pw, reg.ph);
     if (job.hair > 0) hairlines(ctx, job.hair);
