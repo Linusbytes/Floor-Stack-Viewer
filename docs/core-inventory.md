@@ -227,21 +227,35 @@ scaling through items 1 to 8 and prints PASS / FAIL with the evidence (also writ
 `FSV_CHROME_LOG=file` Chrome's own log. It does not replace the checks by hand above: it cannot
 judge how the plan looks.
 
-## Known issue found while checking (not caused by the ribbon)
+## Sharp-pass GPU fault (found while checking, fixed)
 
-At some plan sizes the sharp pass makes Chrome's GPU process run out of memory while pdf.js draws
-the patch (about 300 MB to over 2 GB in a second); Chrome restarts the GPU process, the WebGL
-context is lost, the app recovers on its own (tiles are shown, `memScale` drops to 0.6 for the
-session). Seen on Intel UHD 620 at plan heights of 694, 706 to 708 and 712 device px with the
-fit view of L3; **the build before the ribbon (`98058ec`) fails at exactly the same sizes**, so
-this is a property of `src/sharp.ts`, not of the layout. Tried in a scratch copy: asking for a
-CPU canvas (`getContext('2d', { alpha: false, willReadFrequently: true })` in `SharpPass.render`)
-removed the failure at every such size, with patch times of 2.3 to 2.5 s against 2.5 to 3.4 s.
-Not applied: it changes the core rendering path and needs the owner's decision and a look at the
-plan by eye. The automatic check reports it as `perf.contextLost`.
+At some plan sizes the sharp pass made Chrome's GPU process run out of memory while pdf.js drew
+the patch (about 300 MB to over 2 GB in a second); the WebGL context was lost and the app fell
+back to tiles. Seen on Intel UHD 620 at plan heights of 694, 706 to 708 and 712 device px; the
+build before the ribbon (`98058ec`) failed at the same sizes. Fixed in `SharpPass.render` by
+drawing the patch on a CPU canvas (`getContext('2d', { alpha: false, willReadFrequently: true })`).
+Compared before and after on the same view: mean difference 1.0 of 255, ink within 0.5 %.
+The automatic check reports any recurrence as `perf.contextLost`.
+
+## Latency rules (added with the low-latency round)
+
+- **Line weights (Ctrl+5) switch without waiting.** Both kinds of sharp patch are kept
+  (`GLSheets` shelf, half of the patch budget). Once Ctrl+5 has been used (remembered), the other
+  kind is drawn in idle time for the sheets on screen, so the switch only swaps textures. The first
+  switch ever, and a switch before the idle drawing has finished, still draws (tiles show meanwhile).
+- **Nothing on the pointer path measures the page.** The canvas box and CSS size are cached
+  (`src/canvasBox.ts`, `Renderer.readCssSize`) and refreshed on resize, scroll and pointer down.
+- **Tiles are decoded off the main thread** (`fetch` to blob to `createImageBitmap`), and the GPU
+  is asked whether an upload worked only after a fence says it has finished (`GLSheets.upload`);
+  a tile is drawn a frame or two after it arrives and no frame waits for the GPU.
+- **Background drawing gives way.** PDF warm-up pauses while the mouse moves; when levels are
+  stepped quickly the sharp pass waits 340 ms instead of 60 and drops patches of levels left behind.
+- **Text is written only when it changes.** Status bar cells have fixed widths and
+  `contain: layout paint`; the side panel is not rebuilt while it is closed or on another tab.
+- **Status bar**: sheet size in mm, cursor X / Y in paper mm from the sheet's top left, level,
+  sheet scale, zoom (fixed list). Hints appear only while a tool needs them.
 
 ---
-
 ## Check log
 
 | Date | Phase | Commit | Tests | 1 Stack | 2 Wheel | 3 Depth | 4 Opacity / tint | 5 Minimap | 6 Risers | 7 Sharp | 8 Perf | Notes |
@@ -251,3 +265,4 @@ plan by eye. The automatic check reports it as `perf.contextLost`.
 | 10 Dec 2026 | Phase 1: shell and tokens | `3ea9395` | 64 / 64 | pass | pass (wheel over title bar, tabs, ribbon, sheet tabs, status bar does nothing) | pass | pass | pass | pass | pass (origin 100, 265 device px: whole) | pass (idle 0; tab switches resize the canvas 0 times; level step median 130 to 197 ms) | Light theme; old top bar removed; controls moved to Home, Stack, View. |
 | 10 Dec 2026 | Phase 2: markup tabs | `e442fbb`, `3f57251` | 72 / 72 | pass | pass | pass | pass | pass | pass | pass (1397 × 707 px for 1118 × 566 CSS; origin 100, 220) | pass at 1534 × 900; at 1534 × 860 the known sharp-pass issue above shows (`contextLost` 1), as it does in the baseline build at the same plan size | Scenario with real mouse input: draw, select, Format preset, align, rotate, z-order, typed X, move to L5, Properties, undo back to empty; canvas size unchanged throughout. |
 | 10 Dec 2026 | Phase 3: panes and polish | `0f9f64b` | 72 / 72 | pass | pass | pass | pass | pass | pass | pass | pass at 1534 × 900 (idle 1, level step median 54 ms, 7 tabs, 0 resizes) | Pane header: tabs, per-view width by drag, close, Shift+P. The plan resizes only when the pane's width changes, as before. |
+| 10 Dec 2026 | Low-latency round | not committed | 72 / 72 | pass | pass | pass | pass | pass | pass | pass (1397 × 707 and 1880 × 932 px; origin 100, 220) | pass (idle 0; level step median 44 to 57 ms; `contextLost` none at 1534 × 860 and 1920 × 1040, dev and production build) | Ctrl+5 after first use: 0 ms to sharp (was 3 to 7 s at fit, 0.7 to 1.4 s at 4×). Script time for 20 zoom steps 3580 to 1066 ms, 16 level steps 4478 to 1656 ms. Not checked with more than 16 sheets. |

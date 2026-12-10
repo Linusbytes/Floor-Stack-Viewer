@@ -31,7 +31,7 @@ The window is laid out like a desktop PDF editor, so nothing needs learning twic
 - **Right pane**: Layers (levels, services, risers, bookmarks), Comments, Issues, Find and
   Properties, chosen by the tabs at its top. Drag its left edge to resize (each view keeps its
   own width, double-click for the default), "×" closes it.
-- **Status bar**: level, cursor position, level picker, sheet scale, zoom.
+- **Status bar**: sheet size (mm), cursor X / Y on the sheet (mm from its top left), level picker, sheet scale, zoom. Hints show only while a tool needs them.
 
 A light theme is the default; *View › Dark Theme* switches. Icons are from
 [Lucide](https://lucide.dev) (ISC licence) plus the app's own drawings.
