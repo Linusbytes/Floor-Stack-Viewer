@@ -269,3 +269,17 @@ summary { background: var(--surface-ribbon); border-bottom: 1px solid var(--bord
 #side-props textarea { margin-top: 6px; resize: vertical; }
 .psq { display: inline-block; width: 12px; height: 12px; vertical-align: -2px; border: 1px solid var(--border-input); }
 body[data-tab='props'] { --side-w: 320px; }
+/* ---- right pane header: view tabs, close, resize grip (28 px, same as the sheet tabs) ---- */
+#side { position: relative; }
+#side-head { flex: none; display: flex; align-items: stretch; height: 28px; padding: 3px 4px 0 6px; background: var(--surface-chrome); border-bottom: 1px solid var(--border-tab); }
+.ptab { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; margin-bottom: -1px; font: inherit; color: var(--text-primary); background: none; border: 1px solid transparent; border-bottom: 0; cursor: pointer; }
+.ptab .ic { width: 16px; height: 16px; }
+.ptab > span:not(.ic) { display: none; }
+.ptab.on { background: var(--surface-panel); border-color: var(--border-tab); cursor: default; }
+.ptab.on > span:not(.ic) { display: inline; font-weight: 600; }
+.ptab:hover:not(.on) { background: var(--state-hover-bg); border-color: var(--state-hover-border); }
+#side-head .grow { flex: 1; }
+.pclose { margin-bottom: 3px; border-bottom: 1px solid transparent; }
+#side-grip { position: absolute; left: -1px; top: 0; bottom: 0; width: 5px; cursor: col-resize; z-index: 3; touch-action: none; }
+#side-grip:hover, body[data-resizing] #side-grip { background: var(--state-hover-border); opacity: .6; }
+body[data-resizing] { cursor: col-resize; user-select: none; }

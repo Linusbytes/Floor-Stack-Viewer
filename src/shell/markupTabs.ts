@@ -191,7 +191,7 @@ function formatGroups(a: MarkupTabActions): Node[] {
     }, 'The level this markup belongs to. It stays at the same place on the plan'))));
     out.push(group('Properties',
       sel.length === 1 ? big('issues', sel[0].issue ? sel[0].issue.id : 'Make Issue', a.makeIssue, { cls: sel[0].issue ? 'on' : '', key: 'I', tip: sel[0].issue ? 'Open in the issue register' : 'Make this markup an issue' }) : null,
-      big('sliders-horizontal', 'Properties', a.properties, { fam: 'nav', tip: 'Properties pane: geometry, style, author, dates' })));
+      big('sliders-horizontal', 'Properties', a.properties, { fam: 'nav', key: 'Shift+P', tip: 'Properties pane: geometry, style, author, dates' })));
   }
   return out;
 }

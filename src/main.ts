@@ -48,6 +48,7 @@ import { applySavedTheme, initShell } from './shell/shell.ts';
 import { registerTabs } from './shell/tabs.ts';
 import { registerMarkupTabs } from './shell/markupTabs.ts';
 import { initProps, renderProps } from './shell/propsPane.ts';
+import { initPaneHead } from './shell/paneHead.ts';
 
 interface Local {
   base: string;
@@ -182,6 +183,7 @@ function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {
   bindNav(() => ({ w: renderer.width, h: renderer.height }));
   Mk.initTools(renderer);
   initTabs();
+  initPaneHead(); // pane tabs, close, drag to resize
   const openIssue = (m: import('./markup/model.ts').Markup) => {
     makeIssue(m);
     showTab('issues');
@@ -594,8 +596,8 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
         e.preventDefault();
         return;
       }
-      if (e.shiftKey && (k === 'c' || k === 'i')) {
-        showTab(k === 'c' ? 'comments' : 'issues', true);
+      if (e.shiftKey && (k === 'c' || k === 'i' || k === 'p')) {
+        showTab(k === 'c' ? 'comments' : k === 'i' ? 'issues' : 'props', true);
         e.preventDefault();
         return;
       }
