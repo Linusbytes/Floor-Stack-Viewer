@@ -48,6 +48,10 @@ export interface Settings {
   /** 3D exploded view camera: yaw and tilt in degrees, gap between levels as a fraction of the plan width */
   view3d: { yaw: number; tilt: number; gap: number };
   activeSets: string[];
+  /** opacity of each sheet set ("layer": one system), 0..1; a set not listed is at 1 */
+  setOpacity: Record<string, number>;
+  /** which layer lies on top, per floor: level name -> set ids, top first ('*' = floors without an order of their own) */
+  layerOrder: Record<string, string[]>;
   levels: Record<string, LevelSettings>;
   hiddenServices: string[];
   showExcluded: boolean;
@@ -248,6 +252,8 @@ export function defaultSettings(p: Project): Settings {
     diffDir: -1,
     view3d: { yaw: -30, tilt: 35, gap: 0.16 },
     activeSets: [...p.defaultSets],
+    setOpacity: {},
+    layerOrder: {},
     levels,
     hiddenServices: [],
     showExcluded: true,
@@ -289,9 +295,28 @@ export function levelIndex(name: string): number {
   return S.levels.findIndex((l) => canon(l) === want);
 }
 
+/**
+ * The sheet sets ("layers") of a floor, top first: the floor's own order, else the common one. Until an
+ * order is chosen, and for a set added since, the newest set lies on top (a drawing just added is seen).
+ */
+export function layerOrder(level: string): string[] {
+  const all = S.project.sets.map((s) => s.id).reverse();
+  const saved = (S.settings.layerOrder?.[level] ?? S.settings.layerOrder?.['*'] ?? []).filter((id) => all.includes(id));
+  return saved.length ? [...all.filter((id) => !saved.includes(id)), ...saved] : all;
+}
+
+/** Opacity of a sheet set (layer), 0..1. */
+export function setOpacity(set: string): number {
+  return S.settings.setOpacity?.[set] ?? 1;
+}
+
+/** The shown sheets of a level in the order they are drawn: the bottom layer first, the top layer last. */
 export function sheetsAt(level: number): SheetInfo[] {
   const name = S.levels[level];
-  return S.project.sheets.filter((s) => s.level === name && S.settings.activeSets.includes(s.set));
+  const list = S.project.sheets.filter((s) => s.level === name && S.settings.activeSets.includes(s.set));
+  if (list.length < 2) return list;
+  const order = layerOrder(name);
+  return list.sort((a, b) => order.indexOf(b.set) - order.indexOf(a.set));
 }
 
 export function sheetById(id: string | null): SheetInfo | undefined {

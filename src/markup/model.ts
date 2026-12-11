@@ -51,6 +51,10 @@ export interface MarkupStyle {
   width: number;
   /** border style; 'cloud' = cloudy border (PDF BE /S /C) */
   line: 'solid' | 'dashed' | 'cloud';
+  /** dash pattern of a dashed border, in line widths (on, off, on, off ...); unset: 3 on, 3 off */
+  dash?: number[];
+  /** size of a cloudy border's arcs: 2 = large (PDF BE /I 2); unset: 1 */
+  cloud?: number;
   arrowStart: LineEnd;
   arrowEnd: LineEnd;
   /** text size in PDF points */
@@ -397,7 +401,29 @@ export function normaliseStyle(s: any, type: MarkupType): MarkupStyle {
     // optional: only present when set, so older markups stay exactly as they were
     ...(fin(s.fillOpacity) ? { fillOpacity: Math.max(0, Math.min(1, s.fillOpacity)) } : {}),
     ...(s.blend === 'multiply' || s.blend === 'normal' ? { blend: s.blend as 'normal' | 'multiply' } : {}),
+    ...(s.line === 'dashed' && Array.isArray(s.dash) && s.dash.length >= 2 && s.dash.length <= 8 && s.dash.every((d: unknown) => fin(d) && (d as number) > 0 && (d as number) <= 64) ? { dash: s.dash.map(Number) } : {}),
+    ...(s.line === 'cloud' && s.cloud === 2 ? { cloud: 2 } : {}),
   };
+}
+
+/** The border styles offered (as PDF-XChange's Border list): name, line, dash pattern in line widths. */
+export const BORDER_STYLES: readonly { name: string; line: MarkupStyle['line']; dash?: number[]; cloud?: number }[] = [
+  { name: 'Solid', line: 'solid' },
+  { name: 'Dashed (2 on, 2 off)', line: 'dashed', dash: [2, 2] },
+  { name: 'Dashed (3 on, 3 off)', line: 'dashed', dash: [3, 3] },
+  { name: 'Dashed (4 on, 4 off)', line: 'dashed', dash: [4, 4] },
+  { name: 'Dashed (4-3-2-3)', line: 'dashed', dash: [4, 3, 2, 3] },
+  { name: 'Dashed (4-3-16-3)', line: 'dashed', dash: [4, 3, 16, 3] },
+  { name: 'Dashed (8-4-4-4)', line: 'dashed', dash: [8, 4, 4, 4] },
+  { name: 'Cloudy', line: 'cloud' },
+  { name: 'Cloudy Extra', line: 'cloud', cloud: 2 },
+];
+
+/** Dash pattern of a style in the unit w stands for (points for a PDF, px on screen); null when not dashed. */
+export function dashOf(st: Pick<MarkupStyle, 'line' | 'dash'>, w: number): number[] | null {
+  if (st.line !== 'dashed') return null;
+  const u = Math.max(1, w);
+  return (st.dash?.length ? st.dash : [3, 3]).map((d) => d * u);
 }
 
 /** Validates one markup from a file or a PDF's /EWC_Markup. Returns null if it cannot be used. */

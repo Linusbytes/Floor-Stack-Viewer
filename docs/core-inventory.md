@@ -32,13 +32,15 @@ Every sheet is drawn into one shared building coordinate space through its own t
 - `src/renderer.ts:290` `viewMat`; `src/renderer.ts:371` `put()` multiplies view × sheet alignment.
 - `src/actions.ts:68-107` `zoomAt`, `panBy`, `fitView`, `setZoom100`: one `S.view` for all levels.
 - `src/main.ts` `boot()` loads `alignment.json`, or newer local edits made on top of the same file.
-- Alignment mode (`A`): `src/actions.ts:397-635`, panel in `src/ui.ts` `renderAlign`.
+- Alignment mode (`A`): `src/actions.ts:397-635`, floating window (`#align-win`) in
+  `src/ui.ts` `renderAlign`.
 
 Check
 1. Zoom into a column grid intersection on L4. Step to L5 and L3 (wheel). The grid lines of the
    ghost floors sit exactly under the focus floor's: no double lines.
 2. Pan and zoom, then change level. The view does not move.
-3. Press `A`. The alignment panel opens, the stage gets a magenta frame, the sheet list shows
+3. Press `A`. The alignment window opens over the plan (drag it by its title; the plan stays
+   clickable), the stage gets a magenta frame, the sheet list shows
    "auto – N matching lines". Press `A` or Esc to leave. Nothing has shifted.
 
 ## 2. Wheel changes level
@@ -206,7 +208,8 @@ Check
 
 - **The plan never resizes for the ribbon.** The ribbon body is one fixed height (93 px) on every
   tab; contextual tabs (Format, Arrange) only add labels to the tab strip; a collapsed ribbon
-  "peeks" over the plan instead of pushing it. Checked by `tabSwitchResizes: 0`.
+  "peeks" over the plan, directly under the tab strip, instead of pushing it; the Pin button at
+  its right end (or the pin in the tab strip) keeps it open. Checked by `tabSwitchResizes: 0`.
 - **Every band above and beside the plan is a multiple of 4 CSS px** (title 30 + tabs 25 +
   ribbon 93 = 148, sheet tabs 28, status bar 24, rail 80), so at 125 % scaling the canvas starts on
   a whole device pixel. Checked by `sharp.origin`.
@@ -254,6 +257,67 @@ The automatic check reports any recurrence as `perf.contextLost`.
   `contain: layout paint`; the side panel is not rebuilt while it is closed or on another tab.
 - **Status bar**: sheet size in mm, cursor X / Y in paper mm from the sheet's top left, level,
   sheet scale, zoom (fixed list). Hints appear only while a tool needs them.
+- **Prepared ahead (Rev 2).** Linework for snapping is read when a snapping tool is armed and on
+  each level change while it stays armed (and in a quiet moment if snapping was used before);
+  unopened ribbon tabs are built in idle time; the PDF export library starts loading when the
+  export or import dialog opens; entering alignment mode reads the sheet's frame at once. The undo
+  snapshot of a drag is taken at the first movement, not on the click.
+
+## Scale rules (added with the enhancement round, 11 Dec 2026)
+
+Core files were edited for these, with the owner's permission: `renderer.ts`, `sharp.ts`,
+`glsheets.ts`, `pdfdocs.ts`, `actions.ts`, `orient.ts`, `main.ts` (not `bindInput()`), plus
+`index.html`. What each must keep doing:
+
+- **The floor above and the floor below are made sharp ahead** (`renderer.ts` `sharpen`, `sharp.ts`
+  `later`). They wait until every sheet on screen is sharp and the PDFs are quiet, and are drawn one
+  at a time. `Sharpener.busy` counts only what the view waits for; `aheadBusy` counts the rest.
+- **Parsed PDFs kept: 8 to 16**, set by the renderer from what is in view plus one floor either
+  side (`pdfdocs.ts` `pdfKeep`). It was a fixed 8, which made each level step re-parse a document
+  when two sheet sets were on.
+- **Tiles of the next floors are fetched ahead** (`glsheets.ts` `preload`), without drawing them.
+- **The project's text files are asked for by `index.html`** before the script loads; `actions.ts`
+  `prefetchText` uses those answers.
+- **Markups that are not being edited are drawn once into a picture** (`markup/draw.ts`); a frame
+  lays the picture over the plan. Markups being edited (`MK.hot`) are drawn afresh on top. A
+  snapshot draws everything in full (`renderer.ts` `exact`). With 48 markups or fewer in view they are drawn directly, as before.
+- **Markups are saved one at a time to IndexedDB** (`markup/store.ts`, `local/db.ts`); what an older
+  version left in `localStorage` is read once and moved. Undo keeps the markups an edit touched,
+  not a copy of the whole list. The comment list builds only the rows in view.
+- **The level badge no longer forces a layout on each step** (`orient.ts`: one line removed that
+  only restarted an animation).
+- **The measuring read-out** (`markup/measurePanel.ts`) listens to the renderer's `render` event and
+  writes only while a measuring tool is armed, so the idle check still reads 0 frames.
+
+## Layers of a floor (round 3, 11 Dec 2026)
+
+Core files edited for this, with the owner's request: `state.ts`, `glsheets.ts`, `renderer.ts`.
+
+- **`sheetsAt(level)` returns the sheets in drawing order**: bottom layer first, top layer last
+  (`state.ts` `layerOrder`: the floor's own order, else the common one, else the newest set on top).
+  Everything that draws a floor goes through it.
+- **The lowest shown layer of a floor is multiplied onto the picture, as every sheet was before.**
+  Each layer above it is drawn with `SheetStyle.over`: its ink covers what is under it, paper stays
+  see-through (`glsheets.ts` shader, `uOver`). With one sheet set shown nothing is different from
+  before. Alignment mode, the difference view and the lens do not use it. The 2D fallback renderer
+  still multiplies every layer (order has no effect there; opacity does).
+- **Each sheet set has an opacity** (`settings.setOpacity`), multiplied with the level's own.
+
+## Tutorial (11 Dec 2026)
+
+Core files edited, at the owner's request: `main.ts` (`boot()` and `startScreen()`, not `bindInput()`),
+`sharp.ts` (one constant), `minimap.ts` (which picture an added drawing's locator loads). What must hold:
+
+- **Normal use never loads the tutorial.** Only `src/tutorial/entry.ts` is in the main bundle;
+  `tutorial.ts` and `tutorial.css` are fetched when the address has `?tutorial`.
+- **The tutorial opens the sample under its own project name** (`TUTORIAL_NAME`), so its settings,
+  markups, alignment and added drawings are stored apart from every real project.
+- **It has no timer and no frame loop**, measures the page only after `rail` / `panels` events, a key
+  or a click (never on `render`), and its card and ring are `position: fixed`: the plan keeps its
+  size and the idle check still reads 0 frames with the card open.
+- **The search index of a project on the server is fetched when Find is first opened**, not at start;
+  drawings added in the browser are still indexed in idle time.
+- Check: `node perf/tutorial-check.mjs <url> [<url of a server started with --no-project>]`.
 
 ---
 ## Check log
@@ -266,3 +330,6 @@ The automatic check reports any recurrence as `perf.contextLost`.
 | 10 Dec 2026 | Phase 2: markup tabs | `e442fbb`, `3f57251` | 72 / 72 | pass | pass | pass | pass | pass | pass | pass (1397 × 707 px for 1118 × 566 CSS; origin 100, 220) | pass at 1534 × 900; at 1534 × 860 the known sharp-pass issue above shows (`contextLost` 1), as it does in the baseline build at the same plan size | Scenario with real mouse input: draw, select, Format preset, align, rotate, z-order, typed X, move to L5, Properties, undo back to empty; canvas size unchanged throughout. |
 | 10 Dec 2026 | Phase 3: panes and polish | `0f9f64b` | 72 / 72 | pass | pass | pass | pass | pass | pass | pass | pass at 1534 × 900 (idle 1, level step median 54 ms, 7 tabs, 0 resizes) | Pane header: tabs, per-view width by drag, close, Shift+P. The plan resizes only when the pane's width changes, as before. |
 | 10 Dec 2026 | Low-latency round | `b38068b` to `e7088a2` | 72 / 72 | pass | pass | pass | pass | pass | pass | pass (1397 × 707 and 1880 × 932 px; origin 100, 220) | pass (idle 0; level step median 44 to 57 ms; `contextLost` none at 1534 × 860 and 1920 × 1040, dev and production build) | Ctrl+5 after first use: 0 ms to sharp (was 3 to 7 s at fit, 0.7 to 1.4 s at 4×). Script time for 20 zoom steps 3580 to 1066 ms, 16 level steps 4478 to 1656 ms. Not checked with more than 16 sheets. |
+| 11 Dec 2026 | Rev 2 interface fixes | not committed | 72 / 72 | pass | pass | pass | pass | pass | pass | pass (1397 × 757 px for 1118 × 606 CSS; origin 100, 220) | pass at 1534 × 900 (idle 0, level step median 64 ms, 7 tabs, 0 resizes, `contextLost` none) | Scenario with real mouse input: highlight by two clicks and by drag, move and resize (corner, edge) while the tool is armed, polygon, colour window (32 swatches, RGB, hex), saved preset, peeked ribbon 0 px under the tab strip, Pin, alignment window. Dev build only; production build compiles. Dark theme and other window sizes not checked. |
+| 11 Dec 2026 | Enhancement round (look-ahead, many markups, scans by picture, Format tab) | not committed | 77 / 77 | pass | pass | pass | pass | pass | pass | pass (1397 × 757 px for 1118 × 606 CSS; origin 100, 220) | pass at 1534 × 900 (idle 0, level step median 49 ms, 7 tabs, 0 resizes, `contextLost` none) | Core files edited: see "Scale rules". Markup benchmark, 2000 markups (1315 on the focus level), headless Chrome with software graphics: frame time while panning 190 ms before, 23 ms after; while zooming 215 to 59 ms; while dragging one shade 128 to 25 ms. Scans: 12 generated cases on the project sheets, placed to 0.3 to 3.6 px or correctly refused; none wrongly accepted. Real scans, dark theme and other window sizes not checked. |
+| 11 Dec 2026 | Round 3 (layer order and opacity, PDF comments as markups, resizable dialogs) | not committed | 78 / 78 | pass | pass | pass | pass | pass | pass | pass | pass at 1534 × 900 (idle 0, level step median 29 ms, `contextLost` none) | Core files edited: `state.ts`, `glsheets.ts`, `renderer.ts` (see "Layers of a floor"). Scenario: a commented PDF with a 133-character name added to L7; its 4 comments arrive as markups at 0 px error, no trace left in the picture after deleting them; layer order and opacity set from the Layers pane. Dark theme and the 2D fallback not checked. |

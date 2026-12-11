@@ -1,0 +1,12 @@
+# downloaded tool and generated test data: recreate with the commands in README.md
+bin/
+data/uploads/
+data/bigproject/
+data/files.json
+data/bigfiles.json
+# raw logs of each run (the summaries and the report are kept)
+results/**/*.log
+results/**/stop
+results/server.pid
+results/campaign.pid
+results/campaign.log

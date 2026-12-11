@@ -12,7 +12,7 @@ import {
   type Box, type LocatorSettings,
 } from './orientmath.ts';
 import { luminance } from './palette.ts';
-import { localPreview } from './local/localsheets.ts';
+import { localThumb } from './local/localsheets.ts';
 import { S, alignMat, emit, isGhost, levelColour, on, riserByKey, saveSettings, sheetsAt } from './state.ts';
 import type { Pt, SheetInfo } from './types.ts';
 import { V } from './view3d.ts';
@@ -77,7 +77,8 @@ function preview(sheet: SheetInfo): HTMLImageElement | null {
       schedule();
     };
     // tiles/<id>/tiles_files -> tiles/<id>/preview.jpg (an uploaded drawing: made from its file)
-    if (sheet.local) void localPreview(sheet).then((u) => (img.src = u)).catch(() => {});
+    // (a small picture made off the main thread, the size of a project sheet's preview.jpg: localsheets.ts localThumb)
+    if (sheet.local) void localThumb(sheet).then((u) => (img.src = u)).catch(() => {});
     else img.src = S.base + sheet.tiles.replace(/[^/]+\/?$/, 'preview.jpg');
   }
   return p.ok ? p.img : null;

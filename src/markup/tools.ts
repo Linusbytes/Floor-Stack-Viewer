@@ -1,9 +1,10 @@
 // Pointer and keyboard input for the markup tools: drawing each type, select /
 // move / resize / vertex edit, eraser, calibrate, inline text editing.
 // main.ts calls the pointer hooks first; a hook returning true has used the event.
-import { S, emit, sheetById, sheetsAt, toast } from '../state.ts';
+import { pdfQuiet } from '../pdfdocs.ts';
+import { S, emit, on, sheetById, sheetsAt, store, toast } from '../state.ts';
 import type { Pt } from '../types.ts';
-import { cloudPath, drawOne, hitAll, hitHandle, hitMarkup, ptScale, type View } from './draw.ts';
+import { cloudPath, drawOne, handleCursor, hitAll, hitHandle, hitMarkup, ptScale, resizeBox, type View } from './draw.ts';
 import {
   BOX_TYPES,
   CLOSED_TYPES,
@@ -25,6 +26,8 @@ import {
   MK,
   addMarkup,
   beginEdit,
+  beginRemove,
+  heat,
   byId,
   copySelected,
   deleteMarkups,
@@ -48,6 +51,7 @@ import {
   touched,
   undoMarkup,
   type Tool,
+  type UndoEntry,
 } from './store.ts';
 
 interface Port extends View {
@@ -59,24 +63,33 @@ let port: Port;
 /** Tools that place one item then hand back to Select, so the user can type. */
 const ONE_SHOT: Tool[] = ['note', 'textbox', 'callout', 'typewriter', 'stamp'];
 const LINE_TOOLS: Tool[] = ['line', 'arrow', 'distance', 'calibrate'];
-const SNAP_TOOLS: Tool[] = ['distance', 'perimeter', 'area', 'calibrate', 'line', 'arrow', 'polygon', 'polyline', 'cloud', 'rect'];
+const SNAP_TOOLS: Tool[] = ['distance', 'perimeter', 'area', 'calibrate', 'line', 'arrow', 'polygon', 'polyline', 'cloud', 'rect', 'highlight'];
+/** Boxes drawn corner to corner: a drag, or a click on each of two opposite corners. A lone click never makes one. */
+const CORNER_TOOLS: Tool[] = ['rect', 'ellipse', 'highlight'];
+/** Tools whose Shift constraint is "orthogonal from the last point" (the box tools use Shift for a square). */
+const ORTHO_TOOLS: Tool[] = [...LINE_TOOLS, 'polygon', 'cloud', 'area', 'polyline', 'perimeter'];
 
 const ptPx = () => S.project.dpi / 72; // stack px per PDF point
 
 // ---------------------------------------------------------------- state
 let draft: null | { type: Tool; pts: Pt[]; ink?: Pt[]; down: Pt | null } = null;
+/** linework point a handle being dragged has snapped to (shown while it is dragged) */
+let dragSnap: Snap | null = null;
 let drag: null | {
   kind: 'move' | 'handle' | 'erase' | 'deselect';
   ids: string[];
   start: Pt; // stack
   sx: number;
   sy: number;
-  before: string;
+  before: UndoEntry | null;
   handle: number;
   moved: boolean;
   orig: Markup[];
+  /** eraser: the markups rubbed out so far */
+  gone?: Markup[];
 } = null;
 let cursor: Pt | null = null; // stack, after snapping
+let shiftDown = false; // Shift at the last pointer move (a box preview is drawn square)
 let snap: Snap | null = null;
 
 function focusSheets(): string[] {
@@ -105,6 +118,62 @@ function place(sx: number, sy: number, shift: boolean, from?: Pt): Pt {
     }
   }
   return p;
+}
+
+/** The point the Shift constraint of the tool being used works from (none for the box tools). */
+function orthoFrom(): Pt | undefined {
+  if (!draft || !ORTHO_TOOLS.includes(draft.type)) return undefined;
+  return draft.pts.at(-1) ?? draft.down ?? undefined;
+}
+
+/** Opposite corners of a box drawn from a to p; `square` (Shift) makes the sides equal. */
+function cornerBox(a: Pt, p: Pt, square: boolean): [Pt, Pt] {
+  if (square) {
+    const s = Math.max(Math.abs(p[0] - a[0]), Math.abs(p[1] - a[1]));
+    p = [a[0] + (p[0] >= a[0] ? s : -s), a[1] + (p[1] >= a[1] ? s : -s)];
+  }
+  return normRect(a, p);
+}
+
+/** True while a tool is armed that lets existing markups be picked up between two drawings. */
+function armedCanGrab(e: { altKey: boolean }): boolean {
+  return !!MK.tool && MK.tool !== 'eraser' && MK.tool !== 'calibrate' && !draft && !e.altKey && S.mode === 'view';
+}
+
+/** What is under the cursor that a press would pick up: a handle of the selected markup, or a markup. */
+function grabTarget(sx: number, sy: number): { id: string; cursor: string } | null {
+  const h = hitHandle(sx, sy);
+  if (h >= 0) return { id: MK.selected[0], cursor: handleCursor(h) };
+  const id = hitMarkup(sx, sy);
+  return id ? { id, cursor: 'move' } : null;
+}
+
+/**
+ * A press on a handle of the selected markup starts resizing it; a press on a markup selects it and
+ * starts moving it. Used with no tool armed and, as in PDF-XChange, while a drawing tool is armed
+ * (`armed`: Shift then belongs to the tool, so it does not toggle the selection).
+ */
+function grab(sx: number, sy: number, e: PointerEvent, armed: boolean): boolean {
+  const h = hitHandle(sx, sy);
+  const p = port.toBuilding(sx, sy);
+  if (h >= 0) {
+    const m = selectedMarkups()[0];
+    if (levelLocked(m.level)) return false;
+    prefetch(m.sheet);
+    // `before` (the undo snapshot of every markup) is taken at the first movement: a press alone changes nothing
+    drag = { kind: 'handle', ids: [m.id], start: p, sx, sy, before: null, handle: h, moved: false, orig: [JSON.parse(JSON.stringify(m))] };
+    return true;
+  }
+  const id = hitMarkup(sx, sy);
+  if (!id) return false;
+  if (e.shiftKey && !armed) {
+    select(MK.selected.includes(id) ? MK.selected.filter((x) => x !== id) : [...MK.selected, id]);
+    return true;
+  }
+  if (!MK.selected.includes(id)) select([id]);
+  const ids = MK.selected.filter((x) => !levelLocked(byId(x)?.level ?? ''));
+  drag = { kind: 'move', ids, start: p, sx, sy, before: null, handle: -1, moved: false, orig: ids.map((x) => JSON.parse(JSON.stringify(byId(x)))) };
+  return true;
 }
 
 function canDraw(): boolean {
@@ -140,7 +209,9 @@ function finishTool(m: Markup | null): void {
     MK.tool = null;
     MK.toolStyle = null;
     document.body.dataset.tool = '';
-  } else if (m) MK.selected = []; // keep drawing; the new item stays unselected
+  }
+  // any other tool stays armed for the next shape; the new one stays selected, so it can be moved,
+  // resized by its handles or restyled at once (pointerDown: grab)
   markupsChanged();
   if (m && (TEXT_TYPES.includes(m.type) || m.type === 'note')) editText(m);
 }
@@ -168,10 +239,17 @@ export function pointerDown(sx: number, sy: number, e: PointerEvent): boolean {
   if (e.button !== 0) return false;
   const tool = MK.tool;
   if (tool) {
+    // between two drawings an existing markup can be picked up: moved, or resized by a handle (Alt: draw over it)
+    if (armedCanGrab(e) && grab(sx, sy, e, true)) return true;
     if (!canDraw()) return true;
-    const p = place(sx, sy, e.shiftKey, draft?.pts.at(-1));
+    const p = place(sx, sy, e.shiftKey, orthoFrom());
+    if (tool !== 'eraser' && MK.selected.length) {
+      // a new drawing starts: the last one is done with (Backspace and Delete now belong to the drawing)
+      MK.selected = [];
+      markupsChanged();
+    }
     if (tool === 'eraser') {
-      drag = { kind: 'erase', ids: [], start: p, sx, sy, before: beginEdit(), handle: -1, moved: false, orig: [] };
+      drag = { kind: 'erase', ids: [], start: p, sx, sy, before: beginRemove([]), handle: -1, moved: false, orig: [], gone: [] };
       eraseAt(sx, sy);
       return true;
     }
@@ -204,6 +282,16 @@ export function pointerDown(sx: number, sy: number, e: PointerEvent): boolean {
       emit('render');
       return true;
     }
+    if (CORNER_TOOLS.includes(tool) && draft && draft.type === tool && !draft.down && draft.pts.length === 1) {
+      // the second click of a box drawn by two clicks: the opposite corner
+      const a = draft.pts[0];
+      const far = Math.hypot(...(port.toScreen(p).map((v, i) => v - port.toScreen(a)[i]) as [number, number])) > 6;
+      if (far) {
+        draft = null;
+        finishTool(create(tool as MarkupType, cornerBox(a, p, e.shiftKey)));
+      }
+      return true;
+    }
     // box tools, note, callout, stamp: press, drag, release
     draft = { type: tool, pts: [p], down: p };
     return true;
@@ -211,34 +299,17 @@ export function pointerDown(sx: number, sy: number, e: PointerEvent): boolean {
 
   // ---- select / move / resize (View mode only)
   if (S.mode !== 'view') return false;
-  const h = hitHandle(sx, sy);
-  const p = port.toBuilding(sx, sy);
-  if (h >= 0) {
-    const m = selectedMarkups()[0];
-    if (levelLocked(m.level)) return false;
-    drag = { kind: 'handle', ids: [m.id], start: p, sx, sy, before: beginEdit(), handle: h, moved: false, orig: [JSON.parse(JSON.stringify(m))] };
-    return true;
-  }
-  const id = hitMarkup(sx, sy);
-  if (MK.painter) {
+  if (MK.painter && hitHandle(sx, sy) < 0) {
     // format painter: the markup clicked takes the copied formatting; a click on paper (or a pan) does nothing
+    const id = hitMarkup(sx, sy);
     if (!id) return false;
     const m = byId(id);
     if (m && levelLocked(m.level)) toast(`${m.level} is locked`);
     else if (pasteFormat([id])) select([id]);
     return true;
   }
-  if (id) {
-    if (e.shiftKey) {
-      select(MK.selected.includes(id) ? MK.selected.filter((x) => x !== id) : [...MK.selected, id]);
-      return true;
-    }
-    if (!MK.selected.includes(id)) select([id]);
-    const ids = MK.selected.filter((x) => !levelLocked(byId(x)?.level ?? ''));
-    drag = { kind: 'move', ids, start: p, sx, sy, before: beginEdit(), handle: -1, moved: false, orig: ids.map((x) => JSON.parse(JSON.stringify(byId(x)))) };
-    return true;
-  }
-  if (MK.selected.length) drag = { kind: 'deselect', ids: [], start: p, sx, sy, before: '', handle: -1, moved: false, orig: [] };
+  if (grab(sx, sy, e, false)) return true;
+  if (MK.selected.length) drag = { kind: 'deselect', ids: [], start: port.toBuilding(sx, sy), sx, sy, before: null, handle: -1, moved: false, orig: [] };
   return false;
 }
 
@@ -246,7 +317,14 @@ export function pointerMove(sx: number, sy: number, e: PointerEvent): boolean {
   const tool = MK.tool;
   if (drag) {
     if (!drag.moved && Math.hypot(sx - drag.sx, sy - drag.sy) < 3) return drag.kind !== 'deselect';
+    if (!drag.moved && (drag.kind === 'move' || drag.kind === 'handle')) {
+      // the first movement: the state to undo to (the markups being dragged, as they were), and from here on
+      // only these are redrawn each frame
+      drag.before = { ...beginEdit([]), items: new Map(drag.orig.map((o) => [o.id, o])) };
+      heat(drag.ids);
+    }
     drag.moved = true;
+    if (drag.kind === 'move' || drag.kind === 'handle') heat(drag.ids); // still being edited
     if (drag.kind === 'deselect') {
       drag = null;
       return false;
@@ -274,10 +352,17 @@ export function pointerMove(sx: number, sy: number, e: PointerEvent): boolean {
       if (!m) return true;
       const i = drag.handle;
       const o = drag.orig[0];
-      let p = MK.prefs.snap && (MEASURE_TYPES.includes(m.type) || m.type === 'line' || m.type === 'arrow')
-        ? (snapAt([m.sheet ?? ''], port.toBuilding(sx, sy), 10 / S.view.zoom)?.p ?? port.toBuilding(sx, sy))
-        : port.toBuilding(sx, sy);
+      // a handle snaps to the drawing's linework like the tool that drew the shape (text and stamps do not)
+      let p = port.toBuilding(sx, sy);
+      dragSnap = MK.prefs.snap && !TEXT_TYPES.includes(m.type) && m.type !== 'stamp' ? snapAt([m.sheet ?? ''], p, 10 / S.view.zoom) : null;
+      if (dragSnap) p = dragSnap.p;
       const n = o.pts.length;
+      if (BOX_TYPES.includes(m.type) && n === 2) {
+        m.pts = resizeBox(o.pts, i, p, e.shiftKey);
+        port.canvas.style.cursor = handleCursor(i);
+        emit('render');
+        return true;
+      }
       if (e.shiftKey && n > 1) {
         const ref = o.pts[BOX_TYPES.includes(m.type) ? 1 - i : i > 0 ? i - 1 : 1];
         const dx = p[0] - ref[0], dy = p[1] - ref[1];
@@ -290,25 +375,31 @@ export function pointerMove(sx: number, sy: number, e: PointerEvent): boolean {
     return true;
   }
   if (tool) {
-    cursor = place(sx, sy, e.shiftKey, draft?.pts.at(-1) ?? draft?.down ?? undefined);
+    shiftDown = e.shiftKey;
+    cursor = place(sx, sy, e.shiftKey, orthoFrom());
     if (draft?.type === 'ink' && draft.ink && e.buttons & 1) {
       const p = port.toBuilding(sx, sy);
       const last = draft.ink[draft.ink.length - 1];
       if (Math.hypot(p[0] - last[0], p[1] - last[1]) * S.view.zoom > 1.5) draft.ink.push(p);
     }
-    port.canvas.style.cursor = tool === 'eraser' ? 'cell' : 'crosshair';
+    // between two drawings: a markup under the cursor would be picked up, and the cursor says so
+    const over = armedCanGrab(e) && !e.buttons ? grabTarget(sx, sy) : null;
+    if (over) snap = null;
+    MK.hover = over?.id ?? null;
+    port.canvas.style.cursor = over ? over.cursor : tool === 'eraser' ? 'cell' : 'crosshair';
     emit('render');
     return true;
   }
   if (S.mode !== 'view' || e.buttons) return false;
   // hover
-  const id = hitHandle(sx, sy) >= 0 ? MK.selected[0] : hitMarkup(sx, sy);
+  const over = grabTarget(sx, sy);
+  const id = over?.id ?? null;
   if (id !== MK.hover) {
     MK.hover = id;
     emit('render');
   }
-  if (id) {
-    port.canvas.style.cursor = hitHandle(sx, sy) >= 0 ? 'crosshair' : 'move';
+  if (over) {
+    port.canvas.style.cursor = over.cursor;
     return true;
   }
   return false;
@@ -325,30 +416,33 @@ export function pointerUp(sx: number, sy: number, e: PointerEvent): boolean {
       return false;
     }
     if (d.kind === 'erase') {
-      if (d.ids.length) {
-        pushUndo(d.before);
+      if (d.gone?.length) {
+        pushUndo({ ...d.before!, items: new Map(d.gone.map((m) => [m.id, m])) });
         touched();
       }
       return true;
     }
+    dragSnap = null;
     if (d.moved) {
-      pushUndo(d.before);
+      pushUndo(d.before!);
       const now = nowIso();
       for (const id of d.ids) {
         const m = byId(id);
         if (!m) continue;
         m.modified = now;
+        // a box dragged inside out by a handle: its corners are stored top-left, bottom-right again
+        if (d.kind === 'handle' && BOX_TYPES.includes(m.type) && m.pts.length === 2) m.pts = normRect(m.pts[0], m.pts[1]);
         // a markup dragged onto another sheet of its level follows it (export and measurement scale)
         const b = bbox(m);
         if (d.kind === 'move') m.sheet = sheetAt(m.level, [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2])?.id ?? m.sheet;
       }
-      touched();
+      touched(d.ids);
     }
     port.canvas.style.cursor = '';
     return true;
   }
   if (!tool || !draft) return !!tool;
-  const p = place(sx, sy, e.shiftKey, draft.pts.at(-1) ?? draft.down ?? undefined);
+  const p = place(sx, sy, e.shiftKey, orthoFrom());
   const down = draft.down;
   const dragged = !!down && Math.hypot(...(port.toScreen(p).map((v, i) => v - port.toScreen(down)[i]) as [number, number])) > 6;
 
@@ -368,6 +462,18 @@ export function pointerUp(sx: number, sy: number, e: PointerEvent): boolean {
     return true;
   }
   const type = tool as MarkupType;
+  if (CORNER_TOOLS.includes(tool)) {
+    // corner to corner: a drag makes the box; a click only sets the first corner and the next click the opposite one
+    if (!down) return true;
+    if (dragged) {
+      draft = null;
+      finishTool(create(type, cornerBox(down, p, e.shiftKey)));
+    } else {
+      draft.down = null;
+      emit('render', 'status');
+    }
+    return true;
+  }
   draft = null;
   if (!down) return true;
   if (type === 'note') {
@@ -412,9 +518,11 @@ function commitLine(tool: Tool, a: Pt, b: Pt): void {
 function eraseAt(sx: number, sy: number): void {
   const ids = hitAll(sx, sy, 5).filter((id) => !levelLocked(byId(id)?.level ?? ''));
   if (!ids.length || !drag) return;
+  drag.gone!.push(...MK.list.filter((m) => ids.includes(m.id)));
   MK.list = MK.list.filter((m) => !ids.includes(m.id));
   MK.selected = MK.selected.filter((id) => !ids.includes(id));
   drag.ids.push(...ids);
+  MK.rev++;
   markupsChanged();
 }
 
@@ -494,8 +602,9 @@ let editor: HTMLTextAreaElement | null = null;
 export function editText(m: Markup): void {
   closeEditor();
   if (levelLocked(m.level)) return;
-  const before = beginEdit();
+  const before = beginEdit([m.id]);
   const start = m.text;
+  heat([m.id]); // redrawn as it is typed
   const ta = document.createElement('textarea');
   ta.className = 'mk-editor' + (m.type === 'note' ? ' note' : '');
   ta.value = m.text;
@@ -525,6 +634,7 @@ export function editText(m: Markup): void {
   ta.focus();
   ta.addEventListener('input', () => {
     m.text = ta.value;
+    heat([m.id]);
     emit('render');
   });
   const commit = () => {
@@ -535,7 +645,7 @@ export function editText(m: Markup): void {
     if (m.text !== start) {
       m.modified = nowIso();
       pushUndo(before);
-      touched();
+      touched([m.id]);
     } else markupsChanged();
   };
   ta.addEventListener('blur', commit);
@@ -615,7 +725,7 @@ export function markupKey(e: KeyboardEvent): boolean {
   }
   if (e.altKey) return false;
   if (draft) {
-    if (k === 'Enter') {
+    if (k === 'Enter' && POLY_TYPES.includes(draft.type as MarkupType)) {
       finishPoly();
       return true;
     }
@@ -651,8 +761,37 @@ export function toolOn(t: Tool | null): void {
   draft = null;
   closeEditor();
   setTool(t);
-  if (t && (MEASURE_TYPES.includes(t as MarkupType) || t === 'calibrate' || SNAP_TOOLS.includes(t))) for (const id of focusSheets()) prefetch(id);
+  if (t && snaps(t)) {
+    for (const id of focusSheets()) prefetch(id);
+    if (!snapUsed) store.set('snapUsed', (snapUsed = true));
+  }
   if (t === 'calibrate') toast('Calibrate: click two points a known distance apart');
+}
+
+// ---------------------------------------------------------------- linework ready before it is asked for
+// Snapping needs the sheet's linework, read from its PDF (seconds for a dense sheet); until then clicks land
+// unsnapped. So it is read ahead: at once for a level stepped to while a snapping tool is armed, and, on a
+// computer where such a tool has been used before, in a quiet moment for the level in view.
+const snaps = (t: Tool) => MEASURE_TYPES.includes(t as MarkupType) || t === 'calibrate' || SNAP_TOOLS.includes(t);
+let snapUsed = false;
+let warmTimer = 0;
+let warmTries = 0;
+function warmLinework(): void {
+  if (!MK.prefs.snap) return;
+  const armed = !!MK.tool && snaps(MK.tool);
+  clearTimeout(warmTimer);
+  if (armed) {
+    for (const id of focusSheets()) prefetch(id);
+    return;
+  }
+  if (!snapUsed) return;
+  warmTries = 0;
+  const go = () => {
+    // not while the plan is loading or sharpening, or the user is busy (as the PDF warm-up: pdfdocs.ts)
+    if (!pdfQuiet() && ++warmTries < 8) return void (warmTimer = window.setTimeout(go, 1500));
+    for (const id of focusSheets()) prefetch(id);
+  };
+  warmTimer = window.setTimeout(go, 1500);
 }
 
 /** Esc: drop the drawing in progress, then the tool, then the selection. */
@@ -667,7 +806,7 @@ export function markupEscape(): boolean {
   }
   if (draft) {
     draft = null;
-    emit('render');
+    emit('render', 'status');
     return true;
   }
   if (MK.tool) {
@@ -733,9 +872,10 @@ export function drawToolOverlay(ctx: CanvasRenderingContext2D, view: View): void
     ctx.stroke();
     ctx.restore();
   }
+  if (dragSnap) drawSnap(ctx, dragSnap, view.toScreen(dragSnap.p));
   const tool = MK.tool;
   if (!tool) return;
-  if (snap && cursor) drawSnap(ctx, snap, view.toScreen(snap.p));
+  if (snap && cursor && !drag) drawSnap(ctx, snap, view.toScreen(snap.p));
   if (!draft || !cursor) return;
   const type = draft.type;
   const style = MK.toolStyle ?? { ...(MK.prefs.defaults[type as MarkupType] ?? {}) } as Markup['style'];
@@ -787,6 +927,20 @@ export function drawToolOverlay(ctx: CanvasRenderingContext2D, view: View): void
       ctx.lineWidth = 1;
       ctx.strokeRect(p[0] - 3, p[1] - 3, 6, 6);
     }
+  } else if (CORNER_TOOLS.includes(type)) {
+    // from the first corner (pressed, or clicked and waiting for the second click) to the cursor
+    const [a, b] = cornerBox(draft.down ?? draft.pts[0], cursor, shiftDown);
+    const sp = [a, b].map((p) => view.toScreen(p));
+    drawOne(ctx, temp(type as MarkupType, [a, b]), sp, undefined, k, true);
+    if (!draft.down) {
+      const c = view.toScreen(draft.pts[0]);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(c[0] - 3, c[1] - 3, 6, 6);
+      ctx.strokeStyle = '#1c7ed6';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(c[0] - 3, c[1] - 3, 6, 6);
+    }
   } else if (draft.down && type !== 'note' && type !== 'callout') {
     const [a, b] = normRect(draft.down, cursor);
     if (type === 'stamp') {
@@ -814,12 +968,23 @@ export function drawToolOverlay(ctx: CanvasRenderingContext2D, view: View): void
   void cloudPath;
 }
 
+/** A measuring tool is armed: the points placed so far and where the cursor is (stack px, after snapping). */
+export function measureDraft(): { tool: 'distance' | 'perimeter' | 'area'; shade: boolean; pts: Pt[]; cursor: Pt | null } | null {
+  const t = MK.tool;
+  if (t !== 'distance' && t !== 'perimeter' && t !== 'area') return null;
+  return { tool: t, shade: t === 'area' && shadeMode(), pts: draft && draft.type === t ? draft.pts : [], cursor };
+}
+
 export function toolStatus(): string | null {
   const t = MK.tool;
   if (!t) return MK.selected.length ? `${MK.selected.length} selected · Del delete · Ctrl+C/V copy to another level · drag handles to edit` : null;
   const name = t === 'eraser' ? 'Eraser' : t === 'calibrate' ? 'Calibrate' : t === 'area' && shadeMode() ? 'Shade' : TOOL_NAMES[t];
-  if (POLY_TYPES.includes(t as MarkupType)) return `${name.toUpperCase()}: click points · double-click / Enter finishes · Backspace undoes a point · Shift orthogonal · Esc`;
+  if (POLY_TYPES.includes(t as MarkupType)) return `${name.toUpperCase()}: click points · double-click / Enter finishes · Backspace undoes a point · Shift orthogonal · drag a shape to move it · Esc`;
   if (LINE_TOOLS.includes(t)) return `${name.toUpperCase()}: drag or click two points · Shift orthogonal · snaps to linework · Esc`;
+  if (CORNER_TOOLS.includes(t)) {
+    if (draft && !draft.down) return `${name.toUpperCase()}: click the opposite corner · Shift square · Esc`;
+    return `${name.toUpperCase()}: drag, or click two corners · Shift square${SNAP_TOOLS.includes(t) ? ' · snaps to linework' : ''} · drag a shape to move it, its handles to resize · Esc`;
+  }
   return `${name.toUpperCase()} · Esc`;
 }
 
@@ -831,6 +996,16 @@ export function initTools(p: Port): void {
   });
   // keep an open text editor in place when the view moves
   p.canvas.addEventListener('wheel', () => closeEditor(), { passive: true });
+  // 'rail' is announced when the level or the sheet sets change
+  snapUsed = store.get<boolean>('snapUsed') === true;
+  let seen = '';
+  on('rail', () => {
+    const now = focusSheets().join('|');
+    if (now === seen) return;
+    seen = now;
+    warmLinework();
+  });
+  window.setTimeout(warmLinework, 2500);
   void editing;
   void editMarkups;
 }

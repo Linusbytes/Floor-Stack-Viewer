@@ -5,7 +5,10 @@ import { currentTab } from './sideTabs.ts';
 import { notesPanels, statusHint } from './notesUi.ts';
 import { updateRail as drawRail } from './rail.ts';
 import { FIELDS } from './register.ts';
+import { prefetchSheetFrame } from './markup/snap.ts';
 import { toolStatus } from './markup/tools.ts';
+import { bbox } from './markup/model.ts';
+import { selectedMarkups } from './markup/store.ts';
 import { autoAlign, snapAlign } from './align/auto.ts';
 import { localRecords, removeLocalSheet } from './local/project.ts';
 import { addDrawings } from './local/upload.ts';
@@ -18,6 +21,7 @@ import {
   getAlign,
   highlightedStack,
   isGhost,
+  layerOrder,
   levelSettings,
   on,
   pointsOf,
@@ -26,6 +30,7 @@ import {
   riserByKey,
   saveSettings,
   serviceStyle,
+  setOpacity,
   sheetsAt,
   type Riser,
   type Stack,
@@ -90,6 +95,121 @@ on('toast', (msg: string) => {
 function updateRail(): void {
   drawRail(); // rail.ts: level cells, the two-handled depth window, presets
   $('hud-level').textContent = S.mode === 'align' ? `${S.levels[S.focus]} · ${S.alignSheet ?? 'no sheet'}` : S.levels[S.focus];
+  if (layersBox?.isConnected && layersLevel !== S.focus) fillLayers(); // the Layers list is the focus floor's
+}
+
+// ---------------------------------------------------------------- layers: the sheet sets of the floor in focus
+// One sheet set is one layer (ideally one system). The list is the floor's stack of layers, top first: drag a
+// row (or use the arrows) to say which lies on top, tick to show, slide for opacity. The lowest shown layer is
+// drawn as before; each layer above covers the ones below where it has ink, so the order shows as soon as
+// two layers overlap. A floor uses the common order unless it is given its own.
+let layersBox: HTMLElement | null = null;
+let layersLevel = -1;
+function fillLayers(): void {
+  if (!layersBox) return;
+  layersLevel = S.focus;
+  const st = S.settings;
+  const level = S.levels[S.focus];
+  const order = layerOrder(level); // top first
+  const own = !!st.layerOrder?.[level];
+  const here = new Set(S.project.sheets.filter((s) => s.level === level).map((s) => s.set));
+  const redraw = () => {
+    saveSettings();
+    emit('render', 'panels', 'rail');
+  };
+  const setOrder = (next: string[]) => {
+    st.layerOrder = { ...(st.layerOrder ?? {}), [own ? level : '*']: next };
+    redraw();
+  };
+  const move = (id: string, to: number) => {
+    const next = order.filter((x) => x !== id);
+    next.splice(Math.max(0, Math.min(next.length, to)), 0, id);
+    setOrder(next);
+  };
+  let dragged: string | null = null;
+  const rows = order.map((id, i) => {
+    const set = S.project.sets.find((s) => s.id === id)!;
+    const shown = st.activeSets.includes(id);
+    const pct = h('span', { class: 'ly-pct' }, `${Math.round(setOpacity(id) * 100)}%`);
+    const row: HTMLElement = h('div', {
+      class: 'ly-row' + (shown ? '' : ' off') + (here.has(id) ? '' : ' none'),
+      ondragover: (e: DragEvent) => {
+        if (!dragged || dragged === id) return;
+        e.preventDefault();
+        row.classList.add('drop');
+      },
+      ondragleave: () => row.classList.remove('drop'),
+      ondrop: (e: DragEvent) => {
+        e.preventDefault();
+        if (dragged && dragged !== id) move(dragged, i);
+        dragged = null;
+      },
+    },
+      h('span', {
+        class: 'ly-grip', draggable: true, title: 'Drag up or down: the layer at the top of the list lies on top',
+        ondragstart: (e: DragEvent) => {
+          dragged = id;
+          e.dataTransfer?.setData('text/plain', id);
+          e.dataTransfer?.setDragImage(row, 8, 10);
+        },
+        ondragend: () => { dragged = null; },
+      }, '⋮⋮'),
+      h('input', {
+        type: 'checkbox', checked: shown, title: 'Show this layer',
+        onchange: () => {
+          const on = !st.activeSets.includes(id);
+          st.activeSets = S.project.sets.map((s) => s.id).filter((x) => (x === id ? on : st.activeSets.includes(x)));
+          if (!st.activeSets.length) st.activeSets = [id];
+          if (S.mode === 'align') A.pickAlignSheet();
+          redraw();
+        },
+      }),
+      h('span', { class: 'ly-name', title: here.has(id) ? set.name : `${set.name}: no drawing on ${level}` }, set.name),
+      h('input', {
+        type: 'range', min: 0, max: 100, step: 5, value: Math.round(setOpacity(id) * 100), title: `Opacity of ${set.name} (on every floor). Double-click: 100%`, 'aria-label': `Opacity of ${set.name}`,
+        oninput: (e: Event) => {
+          const v = Number((e.target as HTMLInputElement).value) / 100;
+          st.setOpacity = { ...(st.setOpacity ?? {}), [id]: v };
+          pct.textContent = `${Math.round(v * 100)}%`;
+          saveSettings();
+          emit('render');
+        },
+        ondblclick: (e: Event) => {
+          (e.target as HTMLInputElement).value = '100';
+          (e.target as HTMLInputElement).dispatchEvent(new Event('input'));
+        },
+      }),
+      pct,
+      h('button', { class: 'pb ly-b', title: 'Move up (towards the top)', 'aria-label': `Move ${set.name} up`, disabled: i === 0, onclick: () => move(id, i - 1) }, '▲'),
+      h('button', { class: 'pb ly-b', title: 'Move down', 'aria-label': `Move ${set.name} down`, disabled: i === order.length - 1, onclick: () => move(id, i + 1) }, '▼'),
+    );
+    return row;
+  });
+  layersBox.replaceChildren(...[
+    h('summary', null, `Layers · ${level}`),
+    h('div', { class: 'ly-list' }, ...rows),
+    order.length > 1
+      ? h('div', { class: 'ly-foot' },
+          h('label', { class: 'check', title: `Ticked: ${level} keeps an order of its own. Unticked: it uses the order common to all floors.` },
+            h('input', {
+              type: 'checkbox', checked: own,
+              onchange: (e: Event) => {
+                const next = { ...(st.layerOrder ?? {}) };
+                if ((e.target as HTMLInputElement).checked) next[level] = order;
+                else delete next[level];
+                st.layerOrder = next;
+                redraw();
+              },
+            }), `Own order for ${level}`),
+          own ? h('button', { class: 'pb', title: 'Every floor takes this order (floors with an order of their own lose it)', onclick: () => { st.layerOrder = { '*': order }; redraw(); } }, 'Use on every floor') : null)
+      : null,
+  ].filter((x): x is HTMLElement => !!x));
+}
+
+function renderLayers(): HTMLElement {
+  layersBox = h('details', { id: 'p-layers', open: true });
+  fillLayers();
+  return layersBox;
 }
 // ---------------------------------------------------------------- levels
 function renderLevels(): HTMLElement {
@@ -270,7 +390,8 @@ function alignStatus(id: string): { kind: 'auto' | 'manual' | 'none'; text: stri
   if (al?.auto) {
     const a = al.auto;
     if (a.method === 'reference') return { kind: 'auto', text: 'auto – reference sheet', title: 'The other sheets were matched to this one' };
-    if (a.method === 'image') return { kind: 'auto', text: `auto – by picture, ±${fmt(a.spreadPx, 0)} px: check it`, title: `Matched as pictures${a.against ? ' against ' + a.against : ''} (no linework in the file). Good to a few pixels: refine with control points if needed.` };
+    if (a.method === 'image-check') return { kind: 'auto', text: 'auto – by picture: look it over', title: `Matched as pictures${a.against ? ' against ' + a.against : ''}: ${a.lines} areas of the sheet agree, but a second placement fits ${a.nextBest} areas (usually the papers' frames line up at one and the plans at the other). Check it against the sheet underneath; Snap or two control points settle it.` };
+    if (a.method === 'image') return { kind: 'auto', text: `auto – by picture, ${a.lines} areas agree, ±${fmt(a.spreadPx, 1)} px`, title: `Matched as pictures${a.against ? ' against ' + a.against : ''} (a scan, a photo, or a file whose linework did not match): scale, rotation and position that ${a.lines} areas of the sheet agree on.` };
     return { kind: 'auto', text: `auto – ${a.lines} matching lines, spread ${fmt(a.spreadPx, 2)} px`, title: `Computed from the linework (${a.method}${a.against ? ', against ' + a.against : ''}). The next-best offset had ${a.nextBest} matching lines.` };
   }
   if (id === referenceId()) return { kind: 'manual', text: 'reference', title: 'The reference sheet defines the shared grid' };
@@ -279,104 +400,175 @@ function alignStatus(id: string): { kind: 'auto' | 'manual' | 'none'; text: stri
   return { kind: 'manual', text: 'manual', title: 'Set by hand (control points, nudge, reset or copy)' };
 }
 
+// The alignment controls live in one window over the plan (not in the Layers pane): it opens in the
+// centre of the screen when alignment mode starts, can be dragged aside by its header or folded to the
+// header alone, and closes with the mode. The plan behind it stays live: clicks still set points.
+// Left: every shown sheet with its status, and the actions on all sheets. Right: the sheet being aligned.
+interface AlignWin {
+  win: HTMLElement;
+  sub: HTMLElement;
+  list: HTMLElement;
+  foot: HTMLElement;
+  detail: HTMLElement;
+}
+let alignWin: AlignWin | null = null;
+/** where the user dragged the window to in this session (null: centred) */
+let alignWinAt: { x: number; y: number } | null = null;
+
+function placeAlignWin(): void {
+  const w = alignWin?.win;
+  if (!w || w.hidden) return;
+  const x = alignWinAt ? alignWinAt.x : (window.innerWidth - w.offsetWidth) / 2;
+  const y = alignWinAt ? alignWinAt.y : (window.innerHeight - w.offsetHeight) / 2;
+  // always reachable: the header stays inside the window of the browser
+  w.style.left = `${Math.round(Math.max(4 - w.offsetWidth + 120, Math.min(window.innerWidth - 120, x)))}px`;
+  w.style.top = `${Math.round(Math.max(4, Math.min(window.innerHeight - 32, y)))}px`;
+}
+
+function ensureAlignWin(): AlignWin {
+  if (alignWin) return alignWin;
+  const sub = h('span', { class: 'sub' });
+  const fold = () => {
+    win.classList.toggle('min');
+    placeAlignWin();
+  };
+  const head = h('div', { class: 'alw-head', title: 'Drag to move · double-click to fold' },
+    h('b', null, 'Align sheets'), sub,
+    h('button', { type: 'button', class: 'rb mini', title: 'Fold to the title bar, or unfold', 'aria-label': 'Fold', onclick: fold }, '–'),
+    h('button', { type: 'button', class: 'rb mini', title: 'Leave alignment mode (A or Esc)', 'aria-label': 'Close', onclick: () => { if (S.mode === 'align') A.setMode('align'); } }, '✕'));
+  const list = h('div', { id: 'alw-list' });
+  const foot = h('div', { id: 'alw-foot' });
+  const detail = h('div', { id: 'p-align-body' });
+  const win = h('div', { id: 'align-win', role: 'dialog', 'aria-label': 'Align sheets', hidden: true },
+    head, h('div', { class: 'alw-body' }, h('div', { class: 'alw-left' }, list, foot), detail));
+  document.body.append(win);
+  // drag by the header
+  let grab: { dx: number; dy: number } | null = null;
+  head.addEventListener('pointerdown', (e) => {
+    if ((e.target as HTMLElement).closest('button') || e.button !== 0) return;
+    const r = win.getBoundingClientRect();
+    grab = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    head.setPointerCapture(e.pointerId);
+  });
+  head.addEventListener('pointermove', (e) => {
+    if (!grab) return;
+    alignWinAt = { x: e.clientX - grab.dx, y: e.clientY - grab.dy };
+    placeAlignWin();
+  });
+  const drop = () => { grab = null; };
+  head.addEventListener('pointerup', drop);
+  head.addEventListener('pointercancel', drop);
+  head.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('button')) fold(); });
+  window.addEventListener('resize', placeAlignWin);
+  alignWin = { win, sub, list, foot, detail };
+  return alignWin;
+}
+
 function renderAlign(): void {
-  const host = $('p-align-body');
-  const kids: Kid[] = [];
-  const ref = referenceId();
-  const anyAuto = Object.values(S.alignment.sheets).some((a) => a.auto);
-  if (anyAuto) kids.push(h('p', { class: 'hint' }, 'Alignment was computed automatically from the drawings’ linework; manual points are only needed for sheets marked “not aligned”.'));
-  const busy = S.alignBusy;
-  if (S.mode === 'align') {
-    const id = S.alignSheet;
-    const here = sheetsAt(S.focus);
-    if (!id) kids.push(h('p', { class: 'warn' }, 'No visible sheet on this level. Turn on a sheet set in the tabs above the plan.'));
-    else {
-      const al = getAlign(id);
-      const res = residual(id);
-      const pts = pointsOf(id);
-      const isRef = id === ref;
-      kids.push(
-        h('label', { class: 'field' }, h('span', null, 'Sheet'), h('select', { onchange: (e: Event) => { S.alignSheet = (e.target as HTMLSelectElement).value; A.pickAlignSheet(); emit('render', 'align', 'rail'); } }, ...here.map((s) => h('option', { value: s.id, selected: s.id === id }, s.id)))),
-        isRef
-          ? h('p', { class: 'meta' }, 'This is the reference sheet: its points define the shared grid.')
-          : h('label', { class: 'field' }, h('span', { title: 'The sheet drawn underneath to align against. Control points always go to the reference sheet’s grid.' }, 'Over'),
-              h('select', { onchange: (e: Event) => A.setAlignCompare((e.target as HTMLSelectElement).value || null) },
-                h('option', { value: '', selected: compareId() === ref }, `${ref} (reference)`),
-                ...S.project.sheets.filter((s) => s.id !== id && s.id !== ref && S.settings.activeSets.includes(s.set)).map((s) => h('option', { value: s.id, selected: s.id === compareId() }, `${s.level} · ${s.id}`)))),
-        h('div', { class: 'al-tog' },
-          btn('◐', () => A.setAlignPref('alignColours', !S.alignColours), { active: S.alignColours, title: 'Contrast colours: this sheet red, the one underneath blue; matching lines turn dark (K)' }),
-          btn('⌖', () => A.setAlignPref('alignSnap', !S.alignSnap), { active: S.alignSnap, title: 'Clicks snap to the drawing’s linework: line ends and crossings (hold Ctrl to place freely)' }),
-          btn('✥', () => A.setAlignPref('alignDrag', !S.alignDrag), { active: S.alignDrag, title: 'Drag moves the sheet instead of the view (or hold Alt and drag; Alt+Shift turns it)' }),
-          btn('⇅', () => { const o = compareId(); const sh = S.project.sheets.find((s) => s.id === o); if (sh && o !== id) { S.alignCompare = id; S.alignSheet = o; A.setFocus(S.levels.indexOf(sh.level), false); A.pickAlignSheet(); emit('render', 'align', 'rail'); } }, { disabled: isRef && compareId() === ref, title: 'Swap with the sheet underneath (T)' }),
-          btn('↶', () => A.alignUndoStep(), { disabled: !S.alignUndo.length, title: 'Undo the last alignment change (Ctrl+Z)' }),
-          btn('↷', () => A.alignUndoStep(true), { disabled: !S.alignRedo.length, title: 'Redo (Ctrl+Y)' })),
-        h('div', { class: 'buttons' },
-          btn(busy === 'snap' ? 'Snapping…' : 'Snap to linework', () => void snapAlign(id), { disabled: !!busy || (isRef && compareId() === ref), title: 'Put the sheet roughly in place, then this finds the exact fit nearest to it from the linework (Q)' }),
-          btn(busy && busy !== 'snap' ? `Aligning ${busy}…` : 'Auto-align sheet', () => void autoAlign([id]), { disabled: !!busy || isRef, title: 'Find scale, quarter turn and position from scratch (Shift+Q)' })),
-        h('p', { class: 'meta st ' + alignStatus(id).kind, title: alignStatus(id).title }, `This sheet: ${alignStatus(id).text}`),
-        h('p', { class: 'hint' }, isRef
-          ? 'Click 2–3 grid intersections that exist on every level (far apart is best).'
-          : 'Click the same grid intersections as on the reference sheet, in the same order. The sheet snaps into place after each click.'),
-        h(
-          'div',
-          { class: 'slots' },
-          ...pts.map((p, k) =>
-            h('button', { class: 'btn slot' + (k === S.alignSlot ? ' active' : '') + (p ? ' set' : ''), onclick: () => { S.alignSlot = k; emit('align'); }, ondblclick: () => A.gotoAlignPoint(k), title: p ? `Sheet px ${fmt(p[0])}, ${fmt(p[1])} – click to re-pick, double-click to go to it` : 'Not picked yet' },
-              `P${k + 1}`, h('small', null, p ? (res.per[k] != null && !isRef ? `${fmt(res.per[k]!, 2)} px` : 'set') : '–')),
-          ),
-        ),
-        isRef ? null : h('p', { class: 'residual' + (res.max > 2 ? ' bad' : res.n ? ' good' : '') },
-          res.n === 0 ? 'Residual: no matching points yet'
-            : res.n < 3 && res.max < 0.005 ? `Residual: exact fit on ${res.n} point${res.n > 1 ? 's' : ''} – add a 3rd as a check`
-            : `Residual: RMS ${fmt(res.rms, 2)} px · max ${fmt(res.max, 2)} px`),
-        h('table', { class: 'kv al-num' },
-          h('tr', null, h('th', null, 'Scale'), h('td', null, numIn(al.scale, 6, 0.0001, (v) => A.setAlignValues({ scale: v }), 'Scale (1 = same drawing scale as the reference)'))),
-          h('tr', null, h('th', null, 'Rotation'), h('td', null, numIn(al.rotation, 3, 0.01, (v) => A.setAlignValues({ rotation: v }), 'Rotation in degrees'), '°')),
-          h('tr', null, h('th', null, 'Offset'), h('td', null, numIn(al.tx, 2, 1, (v) => A.setAlignValues({ tx: v }), 'X offset, px'), numIn(al.ty, 2, 1, (v) => A.setAlignValues({ ty: v }), 'Y offset, px'), ' px'))),
-        h('div', { class: 'nudge' },
-          btn('←', () => A.nudge(-1, 0)), btn('↑', () => A.nudge(0, -1)), btn('↓', () => A.nudge(0, 1)), btn('→', () => A.nudge(1, 0)),
-          btn('⟲', () => A.nudgeRotScale(-0.01, 1), { title: 'Rotate −0.01° about the view centre (,)' }),
-          btn('⟳', () => A.nudgeRotScale(0.01, 1), { title: 'Rotate +0.01° about the view centre (.)' }),
-          btn('−', () => A.nudgeRotScale(0, 1 / 1.0002), { title: 'Scale −0.02% about the view centre' }),
-          btn('+', () => A.nudgeRotScale(0, 1.0002), { title: 'Scale +0.02% about the view centre' })),
-        h('p', { class: 'hint' }, 'Arrows nudge 1 px (Shift 10, Ctrl 0.1). , and . rotate (Shift ×10, Ctrl ÷10). Alt+drag moves the sheet, Alt+Shift+drag turns it.'),
-        h('div', { class: 'buttons' },
-          btn('Refit sheet', () => A.refit(false), { disabled: isRef, title: 'Recompute this sheet from its points' }),
-          btn('Refit all', () => A.refit(true), { title: 'Recompute every sheet from its points' }),
-          btn('Clear points', A.clearAlignPoints),
-          btn('Reset sheet', A.resetAlign, { title: 'Back to no scale, rotation or offset' }),
-          btn('Copy to level', A.copyAlignToLevel, { title: 'Give the other sheets of this level (other sheet sets) the same scale, rotation and offset' }),
-          btn('Make reference', A.setReference, { disabled: isRef })),
-      );
-    }
-  } else if (!anyAuto) {
-    kids.push(h('p', { class: 'hint' }, 'Sheets start with no offset. Enter alignment mode to match grid intersections between sheets.'));
+  $('hud-level').textContent = S.mode === 'align' ? `${S.levels[S.focus]} · ${S.alignSheet ?? 'no sheet'}` : S.levels[S.focus];
+  if (S.mode !== 'align') {
+    if (alignWin && !alignWin.win.hidden) alignWin.win.hidden = true;
+    return;
   }
-  // every visible sheet: how it was aligned, and how well its control points agree
+  const aw = ensureAlignWin();
+  prefetchSheetFrame(S.alignSheet); // its linework is read now, so the first click on the plan already snaps
+  const ref = referenceId();
+  const busy = S.alignBusy;
+  const id = S.alignSheet;
+  const sec = (t: string) => h('div', { class: 'alw-sec' }, t);
+
+  // ---- right: the sheet being aligned
+  const kids: Kid[] = [];
+  const here = sheetsAt(S.focus);
+  if (!id) kids.push(h('p', { class: 'warn' }, 'No visible sheet on this level. Turn on a sheet set in the tabs above the plan.'));
+  else {
+    const al = getAlign(id);
+    const res = residual(id);
+    const pts = pointsOf(id);
+    const isRef = id === ref;
+    const stat = alignStatus(id);
+    const swap = () => { const o = compareId(); const sh = S.project.sheets.find((s) => s.id === o); if (sh && o !== id) { S.alignCompare = id; S.alignSheet = o; A.setFocus(S.levels.indexOf(sh.level), false); A.pickAlignSheet(); emit('render', 'align', 'rail'); } };
+    kids.push(
+      h('label', { class: 'field' }, h('span', null, 'Sheet'), h('select', { onchange: (e: Event) => { S.alignSheet = (e.target as HTMLSelectElement).value; A.pickAlignSheet(); emit('render', 'align', 'rail'); } }, ...here.map((s) => h('option', { value: s.id, selected: s.id === id }, s.id)))),
+      isRef
+        ? h('p', { class: 'meta' }, 'This is the reference sheet: its points define the shared grid.')
+        : h('label', { class: 'field' }, h('span', { title: 'The sheet drawn underneath to align against. Control points always go to the reference sheet’s grid.' }, 'Over'),
+            h('select', { onchange: (e: Event) => A.setAlignCompare((e.target as HTMLSelectElement).value || null) },
+              h('option', { value: '', selected: compareId() === ref }, `${ref} (reference)`),
+              ...S.project.sheets.filter((s) => s.id !== id && s.id !== ref && S.settings.activeSets.includes(s.set)).map((s) => h('option', { value: s.id, selected: s.id === compareId() }, `${s.level} · ${s.id}`)))),
+      h('p', { class: 'meta st ' + stat.kind, title: stat.title }, `Status: ${stat.text}`),
+      sec('Fit automatically'),
+      h('div', { class: 'buttons' },
+        btn(busy === 'snap' ? 'Snapping…' : 'Snap to linework', () => void snapAlign(id), { disabled: !!busy || (isRef && compareId() === ref), title: 'Put the sheet roughly in place, then this finds the exact fit nearest to it from the linework (Q)' }),
+        btn(busy && busy !== 'snap' ? `Aligning ${busy}…` : 'Auto-align sheet', () => void autoAlign([id]), { disabled: !!busy || isRef, title: 'Find scale, quarter turn and position from scratch (Shift+Q)' })),
+      sec('Control points'),
+      h('p', { class: 'hint' }, isRef
+        ? 'Click 2–3 grid intersections on the plan that exist on every level (far apart is best).'
+        : 'Click the same grid intersections on the plan as on the reference sheet, in the same order.'),
+      h('div', { class: 'slots' },
+        ...pts.map((p, k) =>
+          h('button', { class: 'btn slot' + (k === S.alignSlot ? ' active' : '') + (p ? ' set' : ''), onclick: () => { S.alignSlot = k; emit('align'); }, ondblclick: () => A.gotoAlignPoint(k), title: p ? `Sheet px ${fmt(p[0])}, ${fmt(p[1])} – click to re-pick, double-click to go to it` : 'Not picked yet' },
+            `P${k + 1}`, h('small', null, p ? (res.per[k] != null && !isRef ? `${fmt(res.per[k]!, 2)} px` : 'set') : '–')))),
+      isRef ? null : h('p', { class: 'residual' + (res.max > 2 ? ' bad' : res.n ? ' good' : '') },
+        res.n === 0 ? 'Residual: no matching points yet'
+          : res.n < 3 && res.max < 0.005 ? `Residual: exact fit on ${res.n} point${res.n > 1 ? 's' : ''} – add a 3rd as a check`
+          : `Residual: RMS ${fmt(res.rms, 2)} px · max ${fmt(res.max, 2)} px`),
+      h('div', { class: 'buttons' },
+        btn('Refit', () => A.refit(false), { disabled: isRef, title: 'Recompute this sheet from its points' }),
+        btn('Clear points', A.clearAlignPoints),
+        btn('Make reference', A.setReference, { disabled: isRef })),
+      sec('By hand'),
+      h('div', { class: 'al-tog' },
+        btn('Contrast', () => A.setAlignPref('alignColours', !S.alignColours), { active: S.alignColours, title: 'Contrast colours: this sheet red, the one underneath blue; matching lines turn dark (K)' }),
+        btn('Snap clicks', () => A.setAlignPref('alignSnap', !S.alignSnap), { active: S.alignSnap, title: 'Clicks snap to the drawing’s linework: line ends and crossings (hold Ctrl to place freely)' }),
+        btn('Drag moves sheet', () => A.setAlignPref('alignDrag', !S.alignDrag), { active: S.alignDrag, title: 'Drag moves the sheet instead of the view (or hold Alt and drag; Alt+Shift turns it)' }),
+        btn('Swap', swap, { disabled: isRef && compareId() === ref, title: 'Swap with the sheet underneath (T)' })),
+      h('table', { class: 'kv al-num' },
+        h('tr', null, h('th', null, 'Scale'), h('td', null, numIn(al.scale, 6, 0.0001, (v) => A.setAlignValues({ scale: v }), 'Scale (1 = same drawing scale as the reference)'))),
+        h('tr', null, h('th', null, 'Rotation'), h('td', null, numIn(al.rotation, 3, 0.01, (v) => A.setAlignValues({ rotation: v }), 'Rotation in degrees'), '°')),
+        h('tr', null, h('th', null, 'Offset'), h('td', null, numIn(al.tx, 2, 1, (v) => A.setAlignValues({ tx: v }), 'X offset, px'), numIn(al.ty, 2, 1, (v) => A.setAlignValues({ ty: v }), 'Y offset, px'), ' px'))),
+      h('div', { class: 'nudge', title: 'Arrows nudge 1 px (Shift 10, Ctrl 0.1). , and . rotate (Shift ×10, Ctrl ÷10). Alt+drag moves the sheet, Alt+Shift+drag turns it.' },
+        btn('←', () => A.nudge(-1, 0)), btn('↑', () => A.nudge(0, -1)), btn('↓', () => A.nudge(0, 1)), btn('→', () => A.nudge(1, 0)),
+        btn('⟲', () => A.nudgeRotScale(-0.01, 1), { title: 'Rotate −0.01° about the view centre (,)' }),
+        btn('⟳', () => A.nudgeRotScale(0.01, 1), { title: 'Rotate +0.01° about the view centre (.)' }),
+        btn('−', () => A.nudgeRotScale(0, 1 / 1.0002), { title: 'Scale −0.02% about the view centre' }),
+        btn('+', () => A.nudgeRotScale(0, 1.0002), { title: 'Scale +0.02% about the view centre' })),
+      h('div', { class: 'buttons' },
+        btn('Undo', () => A.alignUndoStep(), { disabled: !S.alignUndo.length, title: 'Undo the last alignment change (Ctrl+Z)' }),
+        btn('Redo', () => A.alignUndoStep(true), { disabled: !S.alignRedo.length, title: 'Redo (Ctrl+Y)' }),
+        btn('Reset sheet', A.resetAlign, { title: 'Back to no scale, rotation or offset' }),
+        btn('Copy to level', A.copyAlignToLevel, { title: 'Give the other sheets of this level (other sheet sets) the same scale, rotation and offset' })),
+    );
+  }
+  aw.detail.replaceChildren(...(kids.filter(Boolean) as Node[]));
+
+  // ---- left: every shown sheet, how it was aligned and how well its control points agree
   const shown = S.project.sheets.filter((s) => S.settings.activeSets.includes(s.set));
   const rows = shown.map((s) => {
     const res = residual(s.id);
     const isRef = s.id === ref;
     const stat = alignStatus(s.id);
-    return h('tr', { class: s.id === S.alignSheet && S.mode === 'align' ? 'cur' : '', onclick: () => { S.alignSheet = s.id; A.setFocus(S.levels.indexOf(s.level)); A.pickAlignSheet(); emit('render', 'align', 'rail'); } },
+    return h('tr', { class: s.id === id ? 'cur' : '', onclick: () => { S.alignSheet = s.id; A.setFocus(S.levels.indexOf(s.level)); A.pickAlignSheet(); emit('render', 'align', 'rail'); } },
       h('td', null, s.level), h('td', null, s.id),
       h('td', { class: 'st ' + stat.kind, title: stat.title }, stat.text),
       h('td', { class: 'pts' + (!isRef && res.max > 2 ? ' bad' : ''), title: 'Control points on this sheet that also exist on the reference sheet, and their worst error' }, isRef ? 'ref' : res.n ? `${res.n} pt · ${fmt(res.max, 2)} px` : ''));
   }).reverse();
-  kids.push(h('table', { class: 'sheets' }, h('thead', null, h('tr', null, ...['Lvl', 'Sheet', 'Alignment', 'Points · max err'].map((t) => h('th', null, t)))), h('tbody', null, ...rows)));
+  aw.list.replaceChildren(h('table', { class: 'sheets' }, h('thead', null, h('tr', null, ...['Lvl', 'Sheet', 'Alignment', 'Points · max err'].map((t) => h('th', null, t)))), h('tbody', null, ...rows)));
   const tally = { auto: 0, manual: 0, none: 0 };
   for (const s of S.project.sheets) tally[alignStatus(s.id).kind]++;
-  kids.push(
+  aw.foot.replaceChildren(
     h('p', { class: 'meta' }, `${S.project.sheets.length} sheets: ${tally.auto} auto · ${tally.manual} manual · `, h('span', { class: tally.none ? 'warn' : '' }, `${tally.none} not aligned`), S.alignDirty ? h('span', { class: 'dirty', title: 'Kept in this browser. Save and replace alignment.json in the project folder to share it.' }, ' · edited, not saved') : null),
     h('div', { class: 'buttons' },
-      btn(S.mode === 'align' ? 'Leave alignment mode' : 'Alignment mode', () => A.setMode('align'), { active: S.mode === 'align', title: 'A' }),
       btn(busy && busy !== 'snap' ? `Aligning ${busy}…` : 'Auto-align all', () => void autoAlign(S.project.sheets.filter((s) => S.settings.activeSets.includes(s.set)).map((s) => s.id)), { disabled: !!busy, title: 'Align every shown sheet to the reference sheet from the linework. One undo step.' }),
       btn('Not aligned only', () => void autoAlign(S.project.sheets.filter((s) => alignStatus(s.id).kind === 'none').map((s) => s.id)), { disabled: !!busy || !tally.none, title: 'Auto-align only the sheets that have no alignment yet' }),
+      btn('Refit all', () => A.refit(true), { title: 'Recompute every sheet from its control points' }),
       btn('Save alignment.json', () => void A.exportAlignment()),
-      btn('Load…', () => void A.importAlignment())),
-  );
-  host.replaceChildren(...(kids.filter(Boolean) as Node[]));
-  $('hud-level').textContent = S.mode === 'align' ? `${S.levels[S.focus]} · ${S.alignSheet ?? 'no sheet'}` : S.levels[S.focus];
+      btn('Load…', () => void A.importAlignment())));
+  aw.sub.textContent = id ? `${S.levels[S.focus]} · ${id}` : S.levels[S.focus];
+  if (aw.win.hidden) {
+    aw.win.hidden = false;
+    placeAlignWin(); // centred, unless it was dragged somewhere in this session
+  }
 }
 
 /** A number that can be typed over (Enter or leaving the box applies it). */
@@ -426,10 +618,24 @@ function put(id: string, text: string): void {
   else e.textContent = text;
 }
 
+let selShown = false;
 export function updateStatus(): void {
   const mm = 25.4 / (S.project.dpi || 200);
   const sheet = sheetsAt(S.focus)[0];
-  put('st-size', sheet ? `${fmt(sheet.width * mm, 0)} × ${fmt(sheet.height * mm, 0)} mm` : '');
+  // a selection shows its own size and place (paper mm, from the top-left of the reference sheet); else the sheet's size
+  const sel = selectedMarkups();
+  if (!!sel.length !== selShown) {
+    selShown = !!sel.length;
+    document.getElementById('st-size')?.classList.toggle('sel', selShown); // the wider cell
+  }
+  if (sel.length) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const m of sel) {
+      const b = bbox(m);
+      x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]);
+    }
+    put('st-size', `Selection  W: ${fmt((x1 - x0) * mm, 1)}  H: ${fmt((y1 - y0) * mm, 1)} mm  at X: ${fmt(x0 * mm, 1)}  Y: ${fmt(y0 * mm, 1)} mm`);
+  } else put('st-size', sheet ? `W: ${fmt(sheet.width * mm, 0)} mm  H: ${fmt(sheet.height * mm, 0)} mm` : '');
   put('st-xy', S.cursor ? `X: ${fmt(S.cursor[0] * mm, 1)} mm   Y: ${fmt(S.cursor[1] * mm, 1)} mm` : '');
   const parts = [...aidStatus()]; // crosshair, diff view, 3D view
   if (thinLines()) parts.push('Hairlines');
@@ -449,6 +655,7 @@ export function updateStatus(): void {
 let panelsBuilt = false;
 function renderPanels(): void {
   document.body.dataset.mode = S.mode;
+  renderAlign(); // the alignment window is its own: it follows the mode whichever pane shows
   if (panelsBuilt && (document.body.dataset.side === 'closed' || currentTab() !== 'stack')) return;
   panelsBuilt = true;
   const side = $('side-stack');
@@ -456,13 +663,11 @@ function renderPanels(): void {
   side.querySelectorAll('details').forEach((d) => openState.set(d.id, d.open));
   const scroll = side.scrollTop;
   const riser = h('details', { open: true, id: 'p-riser' }, h('summary', null, 'Riser'), h('div', { id: 'p-riser-body' }));
-  const align = h('details', { open: S.mode === 'align', id: 'p-align' }, h('summary', null, 'Alignment'), h('div', { id: 'p-align-body' }));
-  side.replaceChildren(renderLevels(), renderServices(), riser, ...notesPanels(), renderRegister(), renderDrawings(), align);
+  side.replaceChildren(renderLayers(), renderLevels(), renderServices(), riser, ...notesPanels(), renderRegister(), renderDrawings());
   side.querySelectorAll('details').forEach((d) => {
-    if (openState.has(d.id) && !(d.id === 'p-align' && S.mode === 'align')) d.open = openState.get(d.id)!;
+    if (openState.has(d.id)) d.open = openState.get(d.id)!;
   });
   renderRiser();
-  renderAlign();
   side.scrollTop = scroll;
   document.body.dataset.mode = S.mode;
 }

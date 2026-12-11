@@ -23,6 +23,8 @@ export interface LocalRecord {
   set?: SheetSet;
   /** its alignment, kept with the file (the project's alignment.json does not know this sheet) */
   align?: SheetAlign;
+  /** key (in 'files') of the file as it was given, whose comments are still to be read as markups (comments.ts) */
+  comments?: string;
   added: number;
 }
 
@@ -33,6 +35,8 @@ export interface NewSheet {
   fileKey: string;
   fileName: string;
   set?: SheetSet;
+  /** the file as it was given, when `blob` is a copy without its comments: they are read from this as markups */
+  comments?: Blob;
 }
 
 const records = new Map<string, LocalRecord>();
@@ -101,8 +105,10 @@ export async function mergeLocal(project: Project): Promise<number> {
   recs.sort((a, b) => a.added - b.added);
   let n = 0;
   const blobs = new Map<string, Blob | undefined>(); // one Blob per file: its pages then share one parsed document
+  const keys = [...new Set(recs.map((r) => r.fileKey))];
+  const got = await Promise.all(keys.map((k) => idb.get<{ blob: Blob }>('files', k).catch(() => undefined))); // together, not one after another
+  keys.forEach((k, i) => blobs.set(k, got[i]?.blob));
   for (const rec of recs) {
-    if (!blobs.has(rec.fileKey)) blobs.set(rec.fileKey, (await idb.get<{ blob: Blob }>('files', rec.fileKey).catch(() => undefined))?.blob);
     const blob = blobs.get(rec.fileKey);
     if (!blob) continue; // the file is gone (storage cleared): the sheet cannot be drawn
     place(project, rec, blob);
@@ -215,9 +221,22 @@ export async function storeForProject(name: string, list: NewSheet[]): Promise<v
   let t = Date.now();
   for (const n of list) {
     const rec: LocalRecord = { project: name, sheet: { ...n.sheet }, fileKey: n.fileKey, kind: n.kind, set: n.set, added: t++ };
+    if (n.comments) {
+      // read as markups when the stack opens (the markups of that stack are not loaded here)
+      rec.comments = `${n.fileKey}|comments`;
+      await idb.put('files', rec.comments, { name: n.fileName, blob: n.comments });
+    }
     await idb.put('files', n.fileKey, { name: n.fileName, blob: n.blob });
     await idb.put('sheets', keyOf(name, n.sheet.id), stored(rec));
   }
+}
+
+/** The comments of an added drawing have been read (or cannot be): the note on its record goes. */
+export function clearPendingComments(id: string): void {
+  const rec = records.get(id);
+  if (!rec?.comments) return;
+  delete rec.comments;
+  void idb.put('sheets', keyOf(rec.project, id), stored(rec)).catch(() => {});
 }
 
 /** Removes an uploaded drawing; the project's own sheet it stood in for comes back. */

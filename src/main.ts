@@ -28,18 +28,24 @@ import type { Project } from './types.ts';
 import { initUI, updateStatus } from './ui.ts';
 import { gotoIssueId, initIssues, makeIssue, renderIssues, showIssue } from './issues/issuesUi.ts';
 import { initComments, renderComments } from './markup/commentsUi.ts';
+import { initMeasurePanel } from './markup/measurePanel.ts';
 import { bbox } from './markup/model.ts';
 import { exportMarkups, importMarkups } from './markup/io.ts';
 import { bindNav, gotoBox, gotoMarkup } from './markup/nav.ts';
 import { MK, byId, loadMarkups, onMarkups, selectedMarkups } from './markup/store.ts';
+import * as MkStore from './markup/store.ts';
+import { markupDraw } from './markup/draw.ts';
 import * as Mk from './markup/tools.ts';
 import { clearSearch, initSearch, openSearch, prefetchSearch, refreshSearch } from './search/searchUi.ts';
 import { currentTab, initTabs, onTabShown, showTab } from './sideTabs.ts';
 import { bindSnapshot, captureMarkup, snapshot } from './snapshot.ts';
-import { alignMat } from './state.ts';
+import { alignMat, sheetsAt } from './state.ts';
+import { pdfDoc, sheetPdfUrl } from './pdfdocs.ts';
 import { initLineWeights, lineWeightsKey } from './lineWeights.ts';
 import { autoAlign, snapAlign } from './align/auto.ts';
 import { bindPictures, localProjectNames, mergeLocal, restoreLocalAlign } from './local/project.ts';
+import { bringPending, followAlignment } from './local/comments.ts';
+import * as St from './state.ts';
 import { addDrawings, alignAdded, isDrawingFile } from './local/upload.ts';
 import { localLog } from './local/localsheets.ts';
 import { prefetchSheetFrame, snapSheetFrame } from './markup/snap.ts';
@@ -50,6 +56,7 @@ import { registerTabs } from './shell/tabs.ts';
 import { registerMarkupTabs } from './shell/markupTabs.ts';
 import { initProps, renderProps } from './shell/propsPane.ts';
 import { initPaneHead } from './shell/paneHead.ts';
+import { SAMPLE_BASES, TUTORIAL_NAME, inTutorial, offerTutorial, sampleBase, startTutorial } from './tutorial/entry.ts';
 
 interface Local {
   base: string;
@@ -59,23 +66,27 @@ interface Local {
 
 async function boot(): Promise<void> {
   const q = new URLSearchParams(location.search);
-  const base = q.get('project') ?? './project/';
+  // ?tutorial: the sample building, under its own project name, with the guided card (src/tutorial/entry.ts)
+  const tutorial = inTutorial();
+  const base = tutorial ? ((await sampleBase()) ?? SAMPLE_BASES[0]) : (q.get('project') ?? './project/');
   S.base = base.endsWith('/') ? base : base + '/';
   // ?local=<name>: a stack made only of drawings added in this browser (no project folder is read)
-  let localName = q.get('local');
+  let localName = tutorial ? null : q.get('local');
   if (!localName) A.prefetchText(['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json']);
 
   const projText = localName ? null : await A.fetchText('project.json');
-  if (!projText && !localName) localName = (await localProjectNames())[0] ?? null;
+  if (!projText && !localName && !tutorial) localName = (await localProjectNames()).filter((n) => n !== TUTORIAL_NAME)[0] ?? null;
   const emptyProject = (name: string): Project => ({ name, dpi: 200, levels: [], sets: [], defaultSets: [], sheets: [] });
   const project = projText ? (JSON.parse(projText) as Project) : emptyProject(localName ?? 'My drawings');
+  // everything stored is keyed by the project's name: the tutorial keeps its own settings, markups and drawings
+  if (tutorial && projText) project.name = TUTORIAL_NAME;
   if (!projText) S.base = './no-project/'; // nothing is read from the server for a local stack
   S.project = project;
   S.levels = project.levels;
-  await mergeLocal(project); // drawings added in this browser, with the levels and sets they bring
+  if (!(tutorial && !projText)) await mergeLocal(project); // drawings added in this browser, with the levels and sets they bring
   if (!project.sheets.length) {
     // nothing to show yet: offer to start from the user's own drawings
-    startScreen(projText ? '' : `No project found at ${base}project.json.`);
+    startScreen(projText ? '' : tutorial ? 'The tutorial’s sample drawings are not on this server.' : q.get('project') ? `No project found at ${base}project.json.` : '', !tutorial);
     return;
   }
 
@@ -100,6 +111,12 @@ async function boot(): Promise<void> {
   S.settings.activeSets = S.settings.activeSets.filter((id) => project.sets.some((s) => s.id === id));
   if (!S.settings.activeSets.length) S.settings.activeSets = [...def.activeSets];
   S.focus = S.focusPos = Math.max(0, Math.min(project.levels.length - 1, S.settings.focus));
+  // the PDFs of the level about to be shown start downloading now: the first sharp picture then waits for
+  // drawing only, not for the download to begin after the first frame
+  {
+    const abs = new URL(S.base, location.href).href;
+    for (const s of sheetsAt(S.focus)) if (s.pdf) void pdfDoc(sheetPdfUrl(abs, s)).catch(() => {});
+  }
 
   // alignment and register: the project file, or newer local edits made on top of that same file
   const alignText = await A.fetchText('alignment.json');
@@ -140,6 +157,8 @@ async function boot(): Promise<void> {
   rebuildRisers();
   if (await Notes.loadNotes()) stale = true; // bookmarks and comments (notes.json may not exist)
   if (await loadMarkups(A.fetchText)) stale = true; // markups and issues (markups.json may not exist)
+  followAlignment(); // markups of added drawings move with them when they are aligned
+  void bringPending(); // comments inside the PDFs a new stack was made from
 
   const canvas = document.getElementById('view') as HTMLCanvasElement;
   const renderer = new Renderer(canvas);
@@ -159,7 +178,7 @@ async function boot(): Promise<void> {
   initShell(canvas); // title bar, ribbon, sheet-set tabs, status bar
   renderer.request();
   if (stale) toast('The project files changed on disk, so they replaced older unsaved local edits.');
-  (window as any).fsv = { S, A, renderer, Notes, MK, addDrawings, autoAlign, snapAlign, localLog, refreshShell: refreshNow, showRibbonTab }; // for debugging from the console
+  (window as any).fsv = { S, A, renderer, Notes, MK, addDrawings, autoAlign, snapAlign, localLog, refreshShell: refreshNow, showRibbonTab, MkStore, markupDraw, renderComments, renderIssues, showTab, St }; // for debugging from the console
   // a link from the issue export: #issue=L5-ACMV-012
   const fromHash = () => {
     const m = /issue=([^&]+)/.exec(location.hash);
@@ -174,15 +193,22 @@ async function boot(): Promise<void> {
     history.replaceState(null, '', u.href);
     void alignAdded(S.project.sheets.filter((s) => s.local));
   }
-  // the search index (about 0.3 MB) is read once the plan is up and the browser is idle
-  const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-  setTimeout(() => (ric ? ric(prefetchSearch, { timeout: 4000 }) : prefetchSearch()), 2500);
+  // The search index is read ahead, in idle time, only for drawings added in this browser: their text is
+  // taken from the PDFs here (seconds of work, nothing downloaded), so the first Ctrl+F should not wait for it.
+  // A project on the server has its index as small files (16 requests, about 1 MB here): those are fetched
+  // when the Find pane is first opened (openSearch), not in every session (docs/performance-report.md, fix 4).
+  if (S.project.sheets.some((s) => s.local)) {
+    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    setTimeout(() => (ric ? ric(prefetchSearch, { timeout: 4000 }) : prefetchSearch()), 2500);
+  }
+  if (tutorial) startTutorial();
 }
 
 function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {
   bindSnapshot(renderer);
   bindNav(() => ({ w: renderer.width, h: renderer.height }));
   Mk.initTools(renderer);
+  initMeasurePanel(document.getElementById('stage')!);
   initTabs();
   initPaneHead(); // pane tabs, close, drag to resize
   const openIssue = (m: import('./markup/model.ts').Markup) => {
@@ -302,10 +328,11 @@ function alignKey(e: KeyboardEvent, k: string, mod: boolean): boolean {
 }
 
 /** No drawings at all (no project folder, nothing added yet): start from the user's own files. */
-function startScreen(note: string): void {
+function startScreen(note: string, offer = true): void {
   S.settings = defaultSettings(S.project);
   initStartShell(note); // title bar and a drop target; there is nothing yet for the ribbon to act on
   const stage = document.getElementById('stage')!;
+  if (offer) void offerTutorial(stage.querySelector<HTMLElement>('.start-hint')); // a link to the tutorial, when its sample is on this server
   const go = (files?: File[]) => void addDrawings(files, { standalone: true });
   stage.style.cursor = 'pointer';
   stage.addEventListener('click', (e) => {
@@ -665,7 +692,15 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     e.preventDefault();
   });
 
-  window.addEventListener('beforeunload', () => saveSettings());
+  // written at once: saveSettings() only starts a 250 ms timer, which never fires on a page that is closing,
+  // so the last pan, zoom or level change before a reload used to be lost
+  const flushSettings = () => {
+    S.settings.focus = S.focus;
+    S.settings.view = { ...S.view };
+    store.set('settings', S.settings);
+  };
+  window.addEventListener('beforeunload', flushSettings);
+  window.addEventListener('pagehide', flushSettings);
   document.getElementById('help')!.addEventListener('click', (e) => (e.currentTarget as HTMLElement).classList.remove('show'));
 }
 

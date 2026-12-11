@@ -1,8 +1,8 @@
 // A small IndexedDB store for drawings added in this browser: the files themselves, the sheets made
 // from them, and their rendered picture pyramid (so a reload shows them at once). Nothing leaves the browser.
 const NAME = 'floor-stack-viewer-local';
-const VERSION = 1;
-export type StoreName = 'files' | 'sheets' | 'tiles';
+const VERSION = 2; // 2: markups
+export type StoreName = 'files' | 'sheets' | 'tiles' | 'markups';
 
 let dbp: Promise<IDBDatabase> | null = null;
 function open(): Promise<IDBDatabase> {
@@ -13,8 +13,16 @@ function open(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
       if (!db.objectStoreNames.contains('sheets')) db.createObjectStore('sheets');
       if (!db.objectStoreNames.contains('tiles')) db.createObjectStore('tiles');
+      if (!db.objectStoreNames.contains('markups')) db.createObjectStore('markups');
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      // a newer version of the app in another tab needs the database to itself for a moment
+      req.result.onversionchange = () => {
+        req.result.close();
+        dbp = null;
+      };
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error);
     req.onblocked = () => reject(new Error('local storage is blocked by another tab'));
   });
@@ -45,6 +53,13 @@ export const idb = {
   },
   del(store: StoreName, key: string): Promise<void> {
     return run<void>(store, 'readwrite', (s) => void s.delete(key));
+  },
+  /** Several writes and deletes as one step: all of them happen, or none. */
+  batch(store: StoreName, puts: [string, unknown][], dels: string[] = []): Promise<void> {
+    return run<void>(store, 'readwrite', (s) => {
+      for (const [k, v] of puts) s.put(v, k);
+      for (const k of dels) s.delete(k);
+    });
   },
   /** Deletes every key starting with prefix. */
   delPrefix(store: StoreName, prefix: string): Promise<void> {

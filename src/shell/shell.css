@@ -7,7 +7,7 @@
   --surface-ribbon: #f4f4f4;
   --surface-panel: #ffffff;
   --surface-doctab-bar: #858585;
-  --surface-doctab-active: linear-gradient(#f9eac3, #f9e5b2);
+  --surface-doctab-active: #f9e7ba;
   --surface-context: #d3cdb1;
   --surface-file-tab: #ad4949;
   --state-hover-bg: #fcf0d2;
@@ -51,7 +51,7 @@
   --surface-ribbon: #2d333b;
   --surface-panel: #252a31;
   --surface-doctab-bar: #15181c;
-  --surface-doctab-active: linear-gradient(#3a414b, #2d333b);
+  --surface-doctab-active: #343a43;
   --surface-context: #4a4630;
   --state-hover-bg: #3a414b;
   --state-hover-border: #5a6470;
@@ -127,7 +127,7 @@ body[data-ribbon='collapsed'] { --ribbon-h: 0px; }
 #tabstrip button { font: inherit; color: var(--text-primary); }
 #tabstrip .grow { flex: 1; }
 .rfile { width: 54px; margin-right: 2px; color: #fff !important; background: var(--surface-file-tab); border: 0; border-top: 1px solid #9f4343; cursor: pointer; }
-.rfile:hover { filter: brightness(1.12); }
+.rfile:hover { background: #c0504d; }
 .rtab { margin-bottom: -1px; padding: 0 8px; background: none; border: 1px solid transparent; border-bottom: 0; border-radius: 2px 2px 0 0; cursor: pointer; }
 .rtab[hidden] { display: none; }
 .rtab:hover { background: color-mix(in srgb, var(--surface-ribbon) 55%, transparent); }
@@ -136,12 +136,13 @@ body[data-ribbon='collapsed'] { --ribbon-h: 0px; }
 .rtab.ctx.on { background: var(--surface-ribbon); box-shadow: inset 0 3px 0 var(--surface-context); }
 #tabstrip .rb.mini { align-self: center; }
 #tabstrip .rb.strong.on { background: var(--state-checked-strong); }
-body[data-ribbon='collapsed'] .rb.collapse .ic { transform: rotate(180deg); }
 
 /* ---------------------------------------------------------------- ribbon body */
 #ribbon-body { position: relative; min-height: 0; overflow: hidden; background: var(--surface-ribbon); border-bottom: 1px solid var(--border-tab); }
 body[data-ribbon='collapsed'] #ribbon-body { border: 0; }
-body[data-ribbon-peek] #ribbon-body { position: absolute; z-index: 30; top: 55px; left: 0; right: 0; height: 93px; border-bottom: 1px solid var(--border-tab); box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3); }
+/* grid-area: auto, so the offsets count from #app; with a named area they count from the (empty) ribbon row and
+   the body dropped 55 px too low, leaving a strip of plan between the tabs and the ribbon */
+body[data-ribbon-peek] #ribbon-body { grid-area: auto; position: absolute; z-index: 30; top: 55px; left: 0; right: 0; height: 93px; border-bottom: 1px solid var(--border-tab); }
 .rbody { display: flex; height: 92px; padding: 3px 2px 0; white-space: nowrap; overflow: hidden; }
 .rbody[hidden] { display: none; }
 .rgroup { display: flex; flex-direction: column; flex: none; padding: 0 6px; border-right: 1px solid var(--border-hairline); }
@@ -155,7 +156,7 @@ body[data-ribbon-peek] #ribbon-body { position: absolute; z-index: 30; top: 55px
 .rb:active:not(:disabled) { background: var(--state-pressed-bg); }
 .rb.on { background: var(--state-checked-bg); border-color: var(--state-checked-border); }
 .rb:disabled { color: var(--text-caption); cursor: default; }
-.rb:disabled .ic { opacity: 0.4; filter: grayscale(1); }
+.rb:disabled .ic { opacity: 0.4; }
 .rb.small { height: 24px; }
 .rb.mini { width: 24px; height: 24px; padding: 0; justify-content: center; }
 .rb.big { flex-direction: column; justify-content: flex-start; gap: 2px; min-width: 44px; height: 72px; padding: 3px 4px 0; }
@@ -221,7 +222,7 @@ summary { background: var(--surface-ribbon); border-bottom: 1px solid var(--bord
 .cm-row.sel { outline: 1px solid var(--state-selected-row-border); }
 .cm-meta .meas { color: var(--accent-focus); }
 .lw-btn.on { color: var(--accent-focus); border-color: var(--accent-focus); }
-.imp-pop { border-color: var(--border-card); border-radius: 0; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); }
+.imp-pop { border-color: var(--border-card); border-radius: 0; box-shadow: none; }
 #help .card { border-radius: 0; border-color: var(--border-card); }
 /* the stage lost the status line and gained a real status bar: overlays sit a little lower */
 #scalebar { bottom: 10px; }
@@ -250,14 +251,70 @@ summary { background: var(--surface-ribbon); border-bottom: 1px solid var(--bord
 .csq { width: 30px; height: 30px; margin: 1px; border: 1px solid var(--border-input); }
 .csq.outline { background: var(--surface-panel); box-shadow: inset 0 0 0 5px var(--c); }
 .csq.none, .csq.outline.none { background: linear-gradient(to top right, transparent 46%, #e53935 47% 53%, transparent 54%), var(--surface-panel); box-shadow: none; }
-.cpal { padding: 6px; min-width: 0; }
+/* colour and preset drop-downs (colour.ts, markupTabs.ts). Not a .smenu: its button rules (full width, no
+   background) are what hid the swatches. */
+.cpop { position: fixed; z-index: 40; width: 192px; max-height: calc(100vh - 8px); overflow-y: auto; padding: 6px; color: var(--text-primary); background: var(--surface-panel); border: 1px solid var(--border-card); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
+.cpop button, .cpop input { font: inherit; color: inherit; }
 .cgrid { display: grid; grid-template-columns: repeat(8, 20px); gap: 2px; margin-bottom: 4px; }
-.csw { width: 20px; height: 20px; padding: 0; border: 1px solid var(--border-input); cursor: pointer; }
-.csw:hover, .csw.on { outline: 2px solid var(--state-hover-border); outline-offset: 0; }
-.smenu .cline { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0 4px; cursor: pointer; border: 1px solid transparent; }
-.smenu .cline:hover { background: var(--state-hover-bg); border-color: var(--state-hover-border); }
-.smenu .cline .csq { width: 18px; height: 18px; margin: 0; }
-.cnative { width: 18px; height: 18px; padding: 0; border: 0; background: none; }
+.csw { width: 20px; height: 20px; padding: 0; background: var(--c); border: 1px solid var(--border-input); cursor: pointer; }
+.csw:hover { outline: 2px solid var(--state-hover-border); outline-offset: 0; }
+.csw.on { outline: 2px solid var(--accent-focus); outline-offset: 1px; }
+.chead { margin: 4px 0 3px; font-size: 11px; color: var(--text-caption); }
+.ccustom { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.ccustom .csq { width: 22px; height: 22px; margin: 0; flex: none; }
+.chex, .pname { flex: 1; min-width: 0; height: 22px; padding: 0 4px; background: var(--surface-panel); border: 1px solid var(--border-input); }
+.chex { font-variant-numeric: tabular-nums; }
+.chex.bad { border-color: var(--bad); }
+.crow { display: flex; align-items: center; gap: 6px; height: 22px; }
+.crow .lb { width: 10px; color: var(--text-secondary); }
+.cch { flex: 1; min-width: 0; margin: 0; }
+.cch.c0 { accent-color: #e03131; } .cch.c1 { accent-color: #2f9e44; } .cch.c2 { accent-color: #1c7ed6; }
+.cnum { width: 50px; height: 20px; padding: 0 2px; font-variant-numeric: tabular-nums; background: var(--surface-panel); border: 1px solid var(--border-input); }
+.cbtns { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.cbtns .grow { flex: 1; }
+.cbtn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; background: var(--surface-ribbon); border: 1px solid var(--border-input); border-radius: 2px; cursor: pointer; white-space: nowrap; }
+.cbtn:hover { background: var(--state-hover-bg); border-color: var(--state-hover-border); }
+.cbtn.strong { font-weight: 600; }
+.cline { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; margin-top: 6px; padding: 0 4px; background: none; border: 1px solid transparent; border-top-color: var(--border-hairline); cursor: pointer; }
+.cline:hover { background: var(--state-hover-bg); border-color: var(--state-hover-border); }
+.cline .csq { width: 18px; height: 18px; margin: 0; }
+.ppop { width: 250px; }
+.plist { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; }
+.prow { display: flex; align-items: center; }
+.papply { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px; text-align: left; background: none; border: 1px solid transparent; cursor: pointer; }
+.papply .ml { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.papply .mk { font-size: 11px; color: var(--text-caption); white-space: nowrap; }
+.pico { display: grid; }
+.pdel { width: 22px; height: 24px; padding: 0; color: var(--text-secondary) !important; background: none; border: 1px solid transparent; cursor: pointer; }
+.papply:hover, .pdel:hover { background: var(--state-hover-bg); border-color: var(--state-hover-border); }
+.pnone { padding: 2px 0 4px; color: var(--text-secondary); white-space: normal; }
+
+/* ---------------------------------------------------------------- ribbon pin (collapsed ribbon dropped over the plan) */
+.rpin { position: absolute; right: 18px; bottom: 1px; z-index: 3; display: none; align-items: center; gap: 4px; height: 18px; padding: 0 6px; font: inherit; font-size: 11px; color: var(--text-primary); background: var(--surface-ribbon); border: 1px solid var(--border-input); border-radius: 2px; cursor: pointer; }
+.rpin .ic { width: 12px; height: 12px; }
+.rpin:hover { background: var(--state-hover-bg); border-color: var(--state-hover-border); }
+body[data-ribbon-peek] .rpin { display: inline-flex; }
+
+/* ---------------------------------------------------------------- alignment window (ui.ts renderAlign) */
+#align-win { position: fixed; z-index: 9; display: flex; flex-direction: column; width: min(780px, calc(100vw - 16px)); max-height: min(620px, calc(100vh - 16px)); color: var(--text-primary); background: var(--surface-panel); border: 1px solid var(--border-card); }
+#align-win[hidden] { display: none; }
+.alw-head { flex: none; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 4px 0 10px; background: var(--surface-chrome); border-bottom: 1px solid var(--border-tab); cursor: move; user-select: none; touch-action: none; }
+.alw-head b { font-weight: 600; }
+.alw-head .sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.alw-head .rb.mini { cursor: pointer; }
+.alw-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 330px; }
+#align-win.min { width: 360px; }
+#align-win.min .alw-body { display: none; }
+.alw-left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border-hairline); }
+#alw-list { flex: 1; min-height: 80px; overflow-y: auto; padding: 4px 8px; }
+#alw-list thead th { position: sticky; top: -4px; background: var(--surface-panel); }
+#alw-foot { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-top: 1px solid var(--border-hairline); background: var(--surface-ribbon); }
+#p-align-body { min-height: 0; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 7px; }
+#p-align-body .field { grid-template-columns: 56px 1fr; }
+#p-align-body .al-tog { flex-wrap: wrap; margin: 0; }
+#p-align-body .slot { min-width: 68px; flex: 1; }
+.alw-sec { font-size: 11px; color: var(--text-caption); border-bottom: 1px solid var(--border-hairline); padding-bottom: 2px; }
+@media (max-width: 700px) { .alw-body { grid-template-columns: 1fr; overflow-y: auto; } .alw-left { border-right: 0; } }
 
 /* ---------------------------------------------------------------- properties pane */
 #side-props { padding: 0 0 8px; }
@@ -306,6 +363,66 @@ body[data-start] #stage { display: grid; place-items: center; background: var(--
 
 /* ---- status bar cells: fixed width, so a changing number never moves its neighbours ---- */
 #statusbar .scell { flex: none; overflow: hidden; color: var(--text-secondary); font-variant-numeric: tabular-nums; contain: layout paint; }
-#statusbar #st-size { width: 104px; text-align: right; }
+#statusbar #st-size { width: 132px; text-align: right; }
+#statusbar #st-size.sel { width: 330px; color: var(--text-primary); }
 #statusbar .scell.xy { width: 196px; }
 #status { overflow: hidden; text-overflow: ellipsis; contain: layout paint; }
+
+/* drop-downs that show each choice drawn: line widths, border styles; the shape-style gallery with names */
+.rcombo.sbox { display: inline-flex; align-items: center; gap: 4px; min-width: 96px; height: 20px; padding: 0 2px 0 4px; cursor: pointer; text-align: left; }
+.rcombo.sbox .ls, .lpop .ls { display: inline-grid; place-items: center; width: 40px; flex: none; color: var(--text-primary); }
+.rcombo.sbox .st { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 64px; }
+.rcombo.sbox .ct svg { width: 10px; height: 10px; }
+.lpop { min-width: 0; }
+.lpop button { gap: 8px; padding: 0 12px 0 6px; }
+.lpop button.on { background: var(--state-checked-bg); border-color: var(--state-checked-border); }
+.rb.mini.galmore { width: 14px; height: 72px; align-self: center; }
+.galpop { display: grid; grid-template-columns: repeat(5, 84px); gap: 2px; width: auto; }
+.galtile { display: flex; flex-direction: column; align-items: center; gap: 2px; height: 62px; padding: 4px 2px; color: inherit; background: none; border: 1px solid transparent; cursor: pointer; }
+.galtile:hover { background: var(--state-hover-bg); border-color: var(--state-hover-border); }
+.galtile .lb { font-size: 11px; white-space: nowrap; }
+/* colour drop-down and the More Colors window (colour.ts) */
+.cline.on { background: var(--state-checked-bg); }
+.cwheel { width: 16px; height: 16px; margin: 1px; flex: none; border-radius: 50%; background: conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.cdlg { position: fixed; z-index: 41; display: flex; flex-direction: column; color: var(--text-primary); background: var(--surface-panel); border: 1px solid var(--border-card); user-select: none; }
+/* see-through while the pointer is elsewhere: the markup being coloured stays in view */
+.cdlg:not(:hover) { opacity: 0.5; }
+.cdlg button, .cdlg input { font: inherit; color: inherit; }
+.ctitle { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 2px 0 8px; background: var(--surface-ribbon); border-bottom: 1px solid var(--border-hairline); cursor: move; }
+.ctitle .grow, .cchips .grow { flex: 1; }
+.cbody { display: flex; gap: 10px; padding: 8px; }
+.cleft { display: flex; flex-direction: column; gap: 6px; width: 176px; }
+.cfwrap { position: relative; width: 176px; height: 176px; overflow: hidden; border: 1px solid var(--border-input); box-sizing: content-box; }
+.cfield { display: block; width: 176px; height: 176px; cursor: crosshair; touch-action: none; }
+.cdot { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border: 2px solid #fff; border-radius: 50%; outline: 1px solid #000; pointer-events: none; }
+.chue, .ctrack input { appearance: none; -webkit-appearance: none; width: 100%; height: 14px; margin: 0; background: transparent; cursor: pointer; }
+.chue { height: 16px; border: 1px solid var(--border-input); background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.chue::-webkit-slider-thumb, .ctrack input::-webkit-slider-thumb { -webkit-appearance: none; width: 6px; height: 18px; background: #fff; border: 1px solid #000; border-radius: 1px; }
+.chue::-moz-range-thumb, .ctrack input::-moz-range-thumb { width: 4px; height: 16px; background: #fff; border: 1px solid #000; border-radius: 1px; }
+.cnew { display: grid; grid-template-columns: 34px 1fr; align-items: center; gap: 2px 6px; }
+.cnew .csq { width: 32px; height: 20px; margin: 0; }
+.cnew .csq:nth-of-type(2) { cursor: pointer; }
+.cright { display: flex; flex-direction: column; gap: 2px; width: 300px; }
+.cchips { display: flex; align-items: center; gap: 2px; margin-bottom: 4px; }
+.cchip { height: 22px; padding: 0 7px; background: var(--surface-ribbon); border: 1px solid var(--border-input); cursor: pointer; }
+.cchip.on { background: var(--state-checked-bg); border-color: var(--state-checked-border); }
+.cchips .cbtn { margin-left: auto; }
+.cdlg .crow { gap: 6px; height: 22px; }
+.cdlg .crow[hidden] { display: none; }
+.cdlg .crow .lb { width: 22px; text-align: right; }
+.ctrack { flex: 1; display: flex; align-items: center; height: 14px; border: 1px solid var(--border-input); }
+.cdlg .cnum { width: 52px; }
+.cdlg .cu { width: 12px; color: var(--text-secondary); }
+.cdlg .hexrow .chex { width: 90px; flex: none; }
+.ccustrow { display: flex; align-items: flex-start; gap: 4px; }
+.cgrid.ccust { flex: 1; min-height: 44px; margin: 0; padding: 2px; border: 1px solid var(--border-input); align-content: start; }
+.cdlg .cbtns { margin: 0; padding: 6px 8px; border-top: 1px solid var(--border-hairline); }
+.cbtn:disabled { opacity: 0.45; cursor: default; }
+/* read-out of the measuring tools (measurePanel.ts): see-through, takes no clicks */
+#measure-info { position: absolute; z-index: 3; right: 12px; bottom: 12px; min-width: 190px; padding: 6px 10px 8px; font-size: 12px; color: #111; background: rgba(255, 255, 255, 0.72); border: 1px solid rgba(0, 0, 0, 0.35); pointer-events: none; }
+#measure-info[hidden] { display: none; }
+#measure-info b { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 600; }
+#measure-info .mi-grid { display: grid; grid-template-columns: auto 1fr; gap: 1px 8px; font-variant-numeric: tabular-nums; }
+#measure-info .l { text-align: right; color: #444; }
+/* the alignment window lets the sheets show through while the pointer is on the plan */
+#align-win:not(:hover):not(:focus-within) { opacity: 0.6; }

@@ -7,6 +7,7 @@ import { REVIEW_STATES, TOOL_NAMES, type Markup, type ReviewState } from '../mar
 import { gotoMarkup } from '../markup/nav.ts';
 import { deleteMarkups, editMarkups, measureLabel, mmPerStackPx, onMarkups, scaleText, selectedMarkups } from '../markup/store.ts';
 import { S } from '../state.ts';
+import { currentTab } from '../sideTabs.ts';
 import { el } from './kit.ts';
 
 let host: HTMLElement | null = null;
@@ -14,7 +15,7 @@ let host: HTMLElement | null = null;
 export function initProps(h: HTMLElement): void {
   host = h;
   onMarkups(() => {
-    if (host && host.offsetParent !== null && !host.contains(document.activeElement)) renderProps();
+    if (host && currentTab() === 'props' && document.body.dataset.side !== 'closed' && !host.contains(document.activeElement)) renderProps();
   });
 }
 

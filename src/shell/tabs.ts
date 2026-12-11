@@ -71,7 +71,7 @@ const levelDown = () => small('arrow-down', 'Level Down', () => A.stepLevel(-1),
 const levelBack = () => small('history', 'Previous Level', flipBack, { ...nav, key: 'N', tip: 'Back to the level viewed before this one: flip between two floors in place' });
 const ghosts = () => big('ghost', 'Ghost Levels', A.toggleGhosts, { on: () => st().ghostsOn, key: 'G', tip: 'Show the floors above and below through the focus floor' });
 const panes = () => [
-  small('layers', 'Layers', () => togglePane('stack'), { ...nav, on: () => paneOn('stack'), tip: 'Levels, services, risers, register, bookmarks, alignment' }),
+  small('layers', 'Layers', () => togglePane('stack'), { ...nav, on: () => paneOn('stack'), tip: 'Levels, services, risers, register, bookmarks, drawings' }),
   small('message-square-text', 'Comments', () => togglePane('comments'), { fam: 'manage', on: () => paneOn('comments'), key: 'Shift+C', tip: 'Comment list' }),
   small('clipboard-list', 'Issues', () => togglePane('issues'), { fam: 'manage', on: () => paneOn('issues'), key: 'Shift+I', tip: 'Issue register' }),
 ];
@@ -106,7 +106,7 @@ export function registerTabs(): void {
       toolsGroup(),
       group('Mode',
         big('map-pin-plus', 'Edit Risers', () => A.setMode('edit'), { fam: 'bad', on: () => S.mode === 'edit', key: 'E', tip: 'Add, move and edit register entries on the plan' }),
-        big('locate-fixed', 'Align Sheets', () => A.setMode('align'), { fam: 'arrange', on: () => S.mode === 'align', key: 'A', tip: 'Align sheets to the shared grid' })),
+        big('locate-fixed', 'Align Sheets', () => A.setMode('align'), { fam: 'arrange', on: () => S.mode === 'align', key: 'A', tip: 'Align sheets to the shared grid: opens the alignment window over the plan' })),
       group('Depth Window',
         ghosts(),
         col(

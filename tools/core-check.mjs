@@ -246,7 +246,7 @@ try {
   await send('Page.navigate', { url });
   await sleep(1500);
   const extra = process.env.FSV_EVAL; // optional: JS run before the screenshot (e.g. open a tab)
-  const res = await send('Runtime.evaluate', { expression: process.env.FSV_IDLE ? `(async () => { ${process.env.FSV_PRE ?? ''}; await new Promise((r) => setTimeout(r, ${+process.env.FSV_IDLE})); return { idle: JSON.stringify(window.__ctxLost) }; })()` : `(${pageCheck})()`, awaitPromise: true, returnByValue: true });
+  const res = await send('Runtime.evaluate', { expression: process.env.FSV_SKIP_CHECK ? `(async () => { for (let i = 0; i < 150 && !window.fsv; i++) await new Promise((r) => setTimeout(r, 100)); await new Promise((r) => setTimeout(r, 2500)); return { skipped: true }; })()` : process.env.FSV_IDLE ? `(async () => { ${process.env.FSV_PRE ?? ''}; await new Promise((r) => setTimeout(r, ${+process.env.FSV_IDLE})); return { idle: JSON.stringify(window.__ctxLost) }; })()` : `(${pageCheck})()`, awaitPromise: true, returnByValue: true });
   const out = res.result?.result?.value ?? { fatal: JSON.stringify(res.result?.exceptionDetails ?? res) };
   if (extra) { await send('Runtime.evaluate', { expression: extra, awaitPromise: true }); await sleep(800); }
   // optional: a scenario module driven with real mouse and key input (FSV_SCENARIO=path.mjs)
@@ -262,10 +262,10 @@ try {
   writeFileSync(join(outDir, 'core-check.json'), JSON.stringify(out, null, 1));
   const names = ['stack', 'wheel', 'depth', 'opacity', 'minimap', 'risers', 'sharp', 'perf'];
   if (out.fatal) console.log('FATAL', out.fatal);
-  else for (const k of names) console.log(out[k]?.ok ? 'PASS' : 'FAIL', k, JSON.stringify(out[k]));
+  else if (!out.skipped) for (const k of names) console.log(out[k]?.ok ? 'PASS' : 'FAIL', k, JSON.stringify(out[k]));
   console.log('page errors:', errors.length ? errors : 'none');
   console.log('written to', outDir);
-  exit = !out.fatal && names.every((k) => out[k]?.ok) && !errors.length ? 0 : 1;
+  exit = !out.fatal && (out.skipped || names.every((k) => out[k]?.ok)) && !errors.length ? 0 : 1;
   ws.close();
 } finally {
   chrome.kill();

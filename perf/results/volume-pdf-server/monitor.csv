@@ -1,0 +1,6 @@
+time,elapsed_s,srv_alive,srv_cpu_pct,srv_ws_mb,srv_private_mb,srv_handles,srv_threads,k6_cpu_pct,k6_ws_mb,chrome_cpu_pct,chrome_ws_mb,sys_cpu_pct,sys_avail_mb,disk_read_kbps,disk_write_kbps,conn_established,conn_other,tcp_total,other_top_name,other_top_cpu_pct,other_all_cpu_pct
+14:50:16,0,1,,51.8,60.2,261,17,,,,1770.5,71.2,2047,4912,1833,1,400,688,,,
+14:50:24,7,1,0,51.8,60.2,260,17,,,-348.5,1361.8,22,1836,1653,191,0,365,659,Antigravity_IDE,63.9,77.2
+14:50:29,12,1,17.7,152.1,160.8,839,17,,57.9,1.6,1296.4,48.3,1733,3208,56,300,313,1470,Antigravity_IDE,44.5,55.8
+14:50:34,18,1,148,77.3,86.2,260,17,,,2,1301.1,41.7,1834,1901,607,0,247,573,explorer,57.5,97
+14:50:39,23,1,0,77.3,86.2,260,17,,,0.9,1301.3,12.6,1839,190,1023,0,199,536,Antigravity_IDE,42.3,59

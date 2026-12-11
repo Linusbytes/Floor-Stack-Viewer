@@ -15,6 +15,7 @@ import { currentTab, showTab, type Tab } from '../sideTabs.ts';
 import { snapshot } from '../snapshot.ts';
 import { S, emit, on, saveSettings, store } from '../state.ts';
 import { icon } from './icons.ts';
+import { inTutorial, openTutorial } from '../tutorial/entry.ts';
 import { closeMenu, collect, combo, el, live, menu, mini, type MenuItem } from './kit.ts';
 
 // ---------------------------------------------------------------- shared commands
@@ -90,6 +91,32 @@ export function addTab(t: RibbonTab): void {
 }
 export const activeRibbonTab = () => active;
 
+/** The body of a tab, built the first time it is wanted (hidden until it is shown). */
+function buildTab(t: RibbonTab): { body: HTMLElement; update: () => void } {
+  let b = built.get(t.id);
+  if (!b) {
+    const c = collect(() => t.build());
+    const body = el('div', { class: 'rbody', role: 'tabpanel', 'aria-label': t.label, hidden: true }, ...c.made);
+    bodyHost.append(body);
+    b = { body, update: c.update };
+    built.set(t.id, b);
+  }
+  return b;
+}
+
+/** Builds the tabs not opened yet in idle time, one per idle period, so the first click on a tab only shows it. */
+function prebuildTabs(): void {
+  const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+  const next = () => {
+    const t = tabs.find((x) => !built.has(x.id));
+    if (!t) return;
+    buildTab(t);
+    later();
+  };
+  const later = () => (ric ? ric(next, { timeout: 3000 }) : window.setTimeout(next, 300));
+  window.setTimeout(later, 1500);
+}
+
 export function showRibbonTab(id: string, byUser = false): void {
   const t = tabs.find((x) => x.id === id);
   if (!t || (t.shown && !t.shown())) return;
@@ -98,14 +125,7 @@ export function showRibbonTab(id: string, byUser = false): void {
     lastPlain = id;
     store.set('ribbonTab', id);
   }
-  let b = built.get(id);
-  if (!b) {
-    const c = collect(() => t.build());
-    const body = el('div', { class: 'rbody', role: 'tabpanel', 'aria-label': t.label }, ...c.made);
-    bodyHost.append(body);
-    b = { body, update: c.update };
-    built.set(id, b);
-  }
+  const b = buildTab(t);
   for (const [k, v] of built) v.body.hidden = k !== id;
   for (const [k, btn] of tabBtns) {
     btn.classList.toggle('on', k === id);
@@ -184,6 +204,21 @@ function fileMenu(): MenuItem[] {
   ];
 }
 
+/** Right end of the tab strip: collapses an open ribbon; a collapsed one it pins open again (the icon says which). */
+function pinToggle(): HTMLElement {
+  const b: HTMLButtonElement = el('button', { type: 'button', class: 'rb mini', onclick: () => setCollapsed(!collapsed) });
+  let was: boolean | null = null;
+  live(() => {
+    if (was === collapsed) return;
+    was = collapsed;
+    const label = collapsed ? 'Pin the ribbon open' : 'Collapse the ribbon';
+    b.innerHTML = icon(collapsed ? 'pin' : 'chevron-up', collapsed ? 'nav' : 'k');
+    b.title = `${label} (Ctrl+F1)${collapsed ? '. Unpinned, a click on a tab drops the ribbon over the plan until the next click elsewhere' : ''}`;
+    b.setAttribute('aria-label', label);
+  });
+  return b;
+}
+
 function buildTabStrip(host: HTMLElement): void {
   const file: HTMLButtonElement = el('button', { type: 'button', class: 'rfile', 'aria-haspopup': 'menu', title: 'Open, import, export, settings', onclick: () => menu(file, fileMenu(), 'wide') }, 'File');
   const kids: Node[] = [file];
@@ -203,7 +238,8 @@ function buildTabStrip(host: HTMLElement): void {
     el('span', { class: 'grow' }),
     mini('search', 'Find on all floors', () => togglePane('search'), { key: 'Ctrl+F', fam: 'nav', on: () => paneOn('search'), cls: 'strong' }),
     mini('keyboard', 'Keyboard and mouse shortcuts', showHelp, { key: '?' }),
-    mini('chevron-up', 'Collapse the ribbon', () => setCollapsed(!collapsed), { key: 'Ctrl+F1', on: () => collapsed, cls: 'collapse' }),
+    mini('graduation-cap', inTutorial() ? 'Start the tutorial again' : 'Tutorial: a guided tour on a sample building (your drawings stay as they are)', openTutorial),
+    pinToggle(),
   ]);
   host.replaceChildren(...kids, ...c.made);
   const prev = chromeUpdate;
@@ -279,7 +315,7 @@ function buildStatusBar(host: HTMLElement, canvas: HTMLCanvasElement): void {
       if (document.activeElement !== range && range.value !== v) range.value = v;
     });
     return [
-      el('span', { id: 'st-size', class: 'scell', title: 'Size of the sheet in focus, on paper' }, ''),
+      el('span', { id: 'st-size', class: 'scell', title: 'Size of the sheet in focus, on paper; with markups selected: their size and position' }, ''),
       el('span', { id: 'st-xy', class: 'scell xy', title: 'Cursor position on the sheet, from its top-left corner' }, ''),
       el('span', { class: 'snav' },
         mini('chevron-down', 'Level down', () => A.stepLevel(-1), { key: 'PgDn', fam: 'nav', disabled: () => S.focus <= 0 }),
@@ -336,7 +372,10 @@ function buildOverflow(): void {
     };
     return b;
   };
-  bodyHost.append((scrollL = mk(-1)), (scrollR = mk(1)));
+  // shown only on a ribbon dropped over the plan (collapsed, opened by a tab): keeps it open
+  const pin = el('button', { type: 'button', class: 'rpin', title: 'Keep the ribbon open (Ctrl+F1)', onclick: () => setCollapsed(false) }, 'Pin');
+  pin.insertAdjacentHTML('afterbegin', icon('pin', 'nav'));
+  bodyHost.append((scrollL = mk(-1)), (scrollR = mk(1)), pin);
   window.addEventListener('resize', syncOverflow);
 }
 
@@ -367,7 +406,8 @@ export function initShell(canvas: HTMLCanvasElement): void {
   document.addEventListener('pointerdown', (e) => {
     if (!document.body.hasAttribute('data-ribbon-peek')) return;
     const t = e.target as HTMLElement;
-    if (!t.closest('#ribbon-body, #tabstrip, .smenu')) setPeek(false);
+    if (!t.closest('#ribbon-body, #tabstrip, .smenu, .cpop')) setPeek(false);
   }, true);
   window.addEventListener('blur', closeMenu);
+  prebuildTabs();
 }

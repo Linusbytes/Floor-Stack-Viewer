@@ -3,9 +3,11 @@
 // the user). Geometry lives in model.ts; drawing in draw.ts; input in tools.ts.
 import { apply } from '../affine.ts';
 import { S, alignMat, emit, getAlign, hash, levelOpacity, levelSettings, sheetById, store, toast } from '../state.ts';
+import { idb } from '../local/db.ts';
 import type { Pt, SheetInfo } from '../types.ts';
 import {
   FILLABLE_TYPES,
+  MARKUP_TYPES,
   MEASURE_TYPES,
   TEXT_TYPES,
   TOOL_NAMES,
@@ -14,6 +16,7 @@ import {
   measureValue,
   mmPerSheetPx,
   newName,
+  normaliseStyle,
   nowIso,
   parseMarkupFile,
   serializeMarkups,
@@ -69,8 +72,21 @@ export const MK = {
   tool: null as Tool | null,
   /** style the active tool draws with (its default, changed in the properties bar) */
   toolStyle: null as MarkupStyle | null,
-  undo: [] as string[],
-  redo: [] as string[],
+  undo: [] as UndoEntry[],
+  redo: [] as UndoEntry[],
+  /**
+   * Counts every change the drawing cache cannot follow by itself: markups added by a file, deleted,
+   * reordered, undone. Edits of known markups go through `hot` instead and leave it alone.
+   */
+  rev: 0,
+  /**
+   * Markups being edited (dragged, restyled, just drawn). The plan keeps every other markup as a
+   * ready-made picture and draws only these afresh each frame (draw.ts); settle() empties it.
+   */
+  hot: new Set<string>(),
+  hotRev: 0,
+  /** counts the edits of known markups (touched with ids) */
+  editRev: 0,
   clip: [] as Markup[],
   /** copied formatting (Ctrl+Alt+C / format painter) */
   styleClip: null as MarkupStyle | null,
@@ -113,11 +129,55 @@ function serialize(): string {
   return serializeMarkups({ units: units(), project: S.project.name, markups: MK.list, calibration: MK.calibration });
 }
 
+// Saved to the browser one markup at a time (IndexedDB): an edit writes the markups it touched, not the
+// whole list, so saving costs the same with ten markups as with ten thousand. (The whole list as one
+// string in localStorage, as before, took tens of ms per edit at a few thousand markups and stopped
+// fitting at all near 5 MB.) Without IndexedDB (tests, a locked-down browser) the old way is used.
+const useDb = idb.available && typeof requestAnimationFrame === 'function';
+const dbKey = (s: string) => `${S.project?.name ?? ''}/${s}`;
+interface Meta {
+  base: string;
+  dirty: boolean;
+  calibration: Record<string, number>;
+  /** ids in drawing order */
+  order: string[];
+}
+/** ids whose record in the browser is out of date; null = all of them */
+let unsaved: Set<string> | null = new Set();
+/** ids that have a record in the browser */
+let stored = new Set<string>();
+
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 function saveNow(): void {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
-  store.set('markups', { base: MK.base, data: serialize(), dirty: MK.dirty } satisfies Local);
+  if (!useDb) {
+    store.set('markups', { base: MK.base, data: serialize(), dirty: MK.dirty } satisfies Local);
+    return;
+  }
+  const all = unsaved === null;
+  const want = unsaved;
+  unsaved = new Set();
+  const now = new Set<string>();
+  const puts: [string, unknown][] = [];
+  for (const m of MK.list) {
+    now.add(m.id);
+    if (all || want!.has(m.id) || !stored.has(m.id)) puts.push([dbKey('m/' + m.id), m]);
+  }
+  const dels: string[] = [];
+  for (const id of stored) if (!now.has(id)) dels.push(dbKey('m/' + id));
+  stored = now;
+  const meta: Meta = { base: MK.base, dirty: MK.dirty, calibration: MK.calibration, order: MK.list.map((m) => m.id) };
+  puts.push([dbKey('meta'), meta]);
+  idb.batch('markups', puts, dels).then(
+    () => store.remove('markups'), // a copy left there is, from now on, always newer than this one (see below)
+    () => {
+      // not written (the database is held by another tab, or blocked): everything goes again with the next
+      // save, and meanwhile the old way keeps the work
+      unsaved = null;
+      store.set('markups', { base: MK.base, data: serialize(), dirty: MK.dirty } satisfies Local);
+    },
+  );
 }
 /** Saves the markups to the browser (debounced while edits stream in; flushed when the page is hidden). */
 export function saveLocal(): void {
@@ -130,6 +190,30 @@ if (typeof addEventListener === 'function') {
   addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && saveTimer && saveNow());
 }
 
+/** What this browser holds for the project: the markups it saved, as the text of a markups.json. */
+async function readLocal(): Promise<Local | null> {
+  // in localStorage: saved by an earlier version, or while the database could not be written (so newer than it)
+  const old = store.get<Local>('markups');
+  if (!useDb) return old;
+  if (!old) try {
+    const meta = await idb.get<Meta>('markups', dbKey('meta'));
+    if (meta) {
+      const rows = await idb.all<Markup>('markups', dbKey('m/'));
+      const by = new Map(rows.map((m) => [m.id, m]));
+      const list = meta.order.map((id) => by.get(id)).filter((m): m is Markup => !!m);
+      stored = new Set(rows.map((m) => m.id));
+      return { base: meta.base, dirty: meta.dirty, data: serializeMarkups({ units: units(), project: S.project.name, markups: list, calibration: meta.calibration }) };
+    }
+  } catch { /* storage blocked: fall through to what localStorage has */ }
+  if (old) {
+    // moved over; the old copy goes when the new one has been written (saveNow)
+    setTimeout(() => {
+      unsaved = null;
+      saveNow();
+    }, 2000);
+  }
+  return old;
+}
 export function savePrefs(): void {
   store.set('markupPrefs', MK.prefs);
 }
@@ -139,14 +223,16 @@ export async function loadMarkups(fetchText: (name: string) => Promise<string | 
   MK.prefs = { ...PREFS_DEFAULT, ...(store.get<MarkupPrefs>('markupPrefs') ?? {}) };
   const text = await fetchText('markups.json');
   MK.base = hash(text ?? '');
-  const local = store.get<Local>('markups');
+  const local = await readLocal();
   let stale = false;
   try {
     if (local && local.base === MK.base) adopt(local.data, local.dirty);
     else {
       adopt(text, false);
       if (local?.dirty) {
-        store.set('markups.previous', local);
+        if (useDb) void idb.put('markups', dbKey('previous'), local).catch(() => {});
+        else store.set('markups.previous', local);
+        unsaved = null;
         stale = true;
       }
     }
@@ -166,6 +252,9 @@ function adopt(text: string | null, dirty: boolean): void {
   MK.hover = null;
   MK.undo = [];
   MK.redo = [];
+  MK.hot.clear();
+  MK.rev++;
+  unsaved = null;
 }
 
 /** The markups (and calibrations) as a markups.json file. */
@@ -182,50 +271,128 @@ export function openMarkupFile(text: string): number {
 }
 
 // ---------------------------------------------------------------- undo
-function snapshot(): string {
-  return JSON.stringify({ l: MK.list, c: MK.calibration });
+// One step back holds the markups the step changed (as they were) and the drawing order, not a copy of
+// every markup: a copy of everything per edit took tens of ms and megabytes at a few thousand markups.
+export interface UndoEntry {
+  /** every id, in drawing order, as it was */
+  order: string[];
+  /** the markups that differ from now, as they were (also those that have since been deleted) */
+  items: Map<string, Markup>;
+  cal: Record<string, number>;
 }
-function restore(s: string): void {
-  const j = JSON.parse(s);
-  MK.list = j.l;
-  MK.calibration = j.c;
-  MK.selected = MK.selected.filter((id) => MK.list.some((m) => m.id === id));
+let orderOf: { list: Markup[]; n: number; ids: string[] } | null = null;
+function orderNow(): string[] {
+  // shared between steps while the list is the same (add and delete make a new one)
+  if (!orderOf || orderOf.list !== MK.list || orderOf.n !== MK.list.length) orderOf = { list: MK.list, n: MK.list.length, ids: MK.list.map((m) => m.id) };
+  return orderOf.ids;
+}
+const copyOf = (m: Markup): Markup => JSON.parse(JSON.stringify(m));
+
+/**
+ * The state before an edit, to hand to pushUndo once the edit is made. `ids`: the markups the edit
+ * will change (none for an edit that only adds or reorders); left out, every markup is kept.
+ */
+export function beginEdit(ids?: string[]): UndoEntry {
+  const items = new Map<string, Markup>();
+  if (ids) for (const id of ids) {
+    const m = byId(id);
+    if (m) items.set(id, copyOf(m));
+  }
+  else for (const m of MK.list) items.set(m.id, copyOf(m));
+  return { order: orderNow(), items, cal: { ...MK.calibration } };
+}
+/** As beginEdit, for markups about to be removed: they are kept as they are (nothing else holds them afterwards). */
+export function beginRemove(ms: Markup[]): UndoEntry {
+  return { order: orderNow(), items: new Map(ms.map((m) => [m.id, m])), cal: { ...MK.calibration } };
+}
+function restore(e: UndoEntry): UndoEntry {
+  const cur = new Map(MK.list.map((m) => [m.id, m]));
+  const was = new Set(e.order);
+  // the way back: what this step is about to replace or remove
+  const back: UndoEntry = { order: orderNow(), items: new Map(), cal: MK.calibration };
+  for (const id of e.items.keys()) {
+    const m = cur.get(id);
+    if (m) back.items.set(id, m);
+  }
+  for (const m of MK.list) if (!was.has(m.id)) back.items.set(m.id, m);
+  MK.list = e.order.map((id) => e.items.get(id) ?? cur.get(id)).filter((m): m is Markup => !!m);
+  MK.calibration = { ...e.cal };
+  MK.selected = MK.selected.filter((id) => was.has(id));
+  MK.rev++;
+  for (const id of e.items.keys()) unsaved?.add(id);
+  return back;
 }
 /** Call before a change, so it can be undone. */
-export function pushUndo(snap = snapshot()): void {
+export function pushUndo(snap: UndoEntry = beginEdit()): void {
   MK.undo.push(snap);
   if (MK.undo.length > 200) MK.undo.shift();
   MK.redo.length = 0;
 }
-export function beginEdit(): string {
-  return snapshot();
-}
-/** Call after a change. */
-export function touched(): void {
+/**
+ * Call after a change. `ids`: the markups that changed, when they are known and still in the list:
+ * the plan then redraws only those. Without it (markups removed, reordered, replaced) everything is redone.
+ */
+export function touched(ids?: string[]): void {
   MK.dirty = true;
+  if (ids) {
+    for (const id of ids) unsaved?.add(id);
+    MK.editRev++;
+    heat(ids);
+  } else {
+    MK.rev++;
+    unsaved = null;
+  }
   saveLocal();
   markupsChanged();
+}
+/** Marks markups as being edited: drawn afresh each frame, on top, until the plan settles. */
+export function heat(ids: string[]): void {
+  let grew = false;
+  for (const id of ids) if (!MK.hot.has(id)) {
+    MK.hot.add(id);
+    grew = true;
+  }
+  if (grew) MK.hotRev++;
+  // back into the picture once nothing has been edited for a moment (a drag keeps calling this)
+  if (!raf) return;
+  if (coolTimer) clearTimeout(coolTimer);
+  coolTimer = setTimeout(() => {
+    coolTimer = null;
+    settle();
+    emit('render');
+  }, 700);
+}
+let coolTimer: ReturnType<typeof setTimeout> | null = null;
+/** Editing has paused: the edited markups go back into the ready-made picture, in their drawing order. */
+export function settle(): void {
+  if (!MK.hot.size) return;
+  MK.hot.clear();
+  MK.hotRev++;
 }
 export function undoMarkup(): boolean {
   const s = MK.undo.pop();
   if (!s) return false;
-  MK.redo.push(snapshot());
-  restore(s);
-  touched();
+  MK.redo.push(restore(s));
+  MK.dirty = true;
+  saveLocal();
+  markupsChanged();
   return true;
 }
 export function redoMarkup(): boolean {
   const s = MK.redo.pop();
   if (!s) return false;
-  MK.undo.push(snapshot());
-  restore(s);
-  touched();
+  MK.undo.push(restore(s));
+  MK.dirty = true;
+  saveLocal();
+  markupsChanged();
   return true;
 }
-
 // ---------------------------------------------------------------- lookup
+let index: { list: Markup[]; n: number; rev: number; by: Map<string, Markup> } | null = null;
 export function byId(id: string | null | undefined): Markup | undefined {
-  return id ? MK.list.find((m) => m.id === id) : undefined;
+  if (!id) return undefined;
+  if (!index || index.list !== MK.list || index.n !== MK.list.length || index.rev !== MK.rev) index = { list: MK.list, n: MK.list.length, rev: MK.rev, by: new Map(MK.list.map((m) => [m.id, m])) };
+  return index.by.get(id);
 }
 export function selectedMarkups(): Markup[] {
   return MK.selected.map(byId).filter((m): m is Markup => !!m);
@@ -329,24 +496,24 @@ export function addMarkup(type: MarkupType, pts: Pt[], extra: Partial<Markup> = 
   const anchor = type === 'ink' ? (m.inks?.[0]?.[0] ?? pts[0]) : pts[0];
   const sh = anchor ? sheetAt(level, anchor) : undefined;
   if (sh) m.sheet = sh.id;
-  pushUndo();
+  pushUndo(beginEdit([]));
   MK.list.push(m);
   MK.selected = [m.id];
-  touched();
+  touched([m.id]);
   return m;
 }
 
 /** Edit markups in place: one undo step. */
-export function editMarkups(ids: string[], fn: (m: Markup) => void, before?: string): void {
+export function editMarkups(ids: string[], fn: (m: Markup) => void, before?: UndoEntry): void {
   const ms = ids.map(byId).filter((m): m is Markup => !!m);
   if (!ms.length) return;
-  pushUndo(before);
+  pushUndo(before ?? beginEdit(ms.map((m) => m.id)));
   const now = nowIso();
   for (const m of ms) {
     fn(m);
     m.modified = now;
   }
-  touched();
+  touched(ms.map((m) => m.id));
 }
 
 export function deleteMarkups(ids: string[]): void {
@@ -355,10 +522,12 @@ export function deleteMarkups(ids: string[]): void {
     toast(`${lock[0]!.level} is locked`);
     return;
   }
-  if (!ids.some((id) => byId(id))) return;
-  pushUndo();
-  MK.list = MK.list.filter((m) => !ids.includes(m.id));
-  MK.selected = MK.selected.filter((id) => !ids.includes(id));
+  const gone = ids.map(byId).filter((m): m is Markup => !!m);
+  if (!gone.length) return;
+  pushUndo(beginRemove(gone));
+  const out = new Set(ids);
+  MK.list = MK.list.filter((m) => !out.has(m.id));
+  MK.selected = MK.selected.filter((id) => !out.has(id));
   touched();
 }
 
@@ -397,30 +566,89 @@ export function copyFormat(): boolean {
   return true;
 }
 
-/** The copied formatting as it applies to a markup of another kind: what that kind has no use for stays as it was. */
-function formatFor(m: Markup, src: MarkupStyle): MarkupStyle {
-  const s: MarkupStyle = { ...m.style, ...src };
-  if (!FILLABLE_TYPES.includes(m.type)) {
-    s.fill = m.style.fill;
-    s.fillMode = m.style.fillMode;
-    s.fillOpacity = m.style.fillOpacity;
-    s.blend = m.style.blend;
+/**
+ * A style (copied formatting, a saved preset) as it applies to a markup type that has the style `own`:
+ * what that type has no use for stays as it was.
+ */
+export function adaptStyle(type: MarkupType, own: MarkupStyle, src: MarkupStyle): MarkupStyle {
+  const s: MarkupStyle = { ...own, ...src };
+  if (!FILLABLE_TYPES.includes(type)) {
+    s.fill = own.fill;
+    s.fillMode = own.fillMode;
+    s.fillOpacity = own.fillOpacity;
+    s.blend = own.blend;
   }
-  if (!ENDS_TYPES.includes(m.type)) {
-    s.arrowStart = m.style.arrowStart;
-    s.arrowEnd = m.style.arrowEnd;
+  if (!ENDS_TYPES.includes(type)) {
+    s.arrowStart = own.arrowStart;
+    s.arrowEnd = own.arrowEnd;
   }
-  if (s.line === 'cloud' && !CLOUD_LINE.includes(m.type)) s.line = m.style.line;
-  if (!TEXT_TYPES.includes(m.type)) {
-    s.fontSize = m.style.fontSize;
-    s.textColor = m.type === 'area' || MEASURE_TYPES.includes(m.type) ? s.stroke : m.style.textColor;
+  if (s.line === 'cloud' && !CLOUD_LINE.includes(type)) s.line = own.line;
+  // the dash pattern and the cloud size belong to the border style they came with
+  const from = s.line === src.line ? src : own;
+  if (s.line === 'dashed' && from.dash) s.dash = [...from.dash];
+  else delete s.dash;
+  if (s.line === 'cloud' && from.cloud) s.cloud = from.cloud;
+  else delete s.cloud;
+  if (!TEXT_TYPES.includes(type)) {
+    s.fontSize = own.fontSize;
+    s.textColor = type === 'area' || MEASURE_TYPES.includes(type) ? s.stroke : own.textColor;
   }
-  if (m.type === 'stamp') {
-    s.stroke = s.textColor = m.style.stroke; // a stamp keeps its own colour
+  if (type === 'stamp') {
+    s.stroke = s.textColor = own.stroke; // a stamp keeps its own colour
   }
+  if (type === 'highlight') {
+    s.width = own.width; // a highlight is a fill only
+    s.fill = s.fill ?? own.fill;
+  }
+  if (type === 'note') s.fill = s.fill ?? own.fill;
   if (s.fillOpacity === undefined) delete s.fillOpacity;
   if (s.blend === undefined) delete s.blend;
   return s;
+}
+function formatFor(m: Markup, src: MarkupStyle): MarkupStyle {
+  return adaptStyle(m.type, m.style, src);
+}
+
+// ---------------------------------------------------------------- saved style presets
+// Named styles kept in this browser (not in the project, so they follow the user from project to project).
+export interface StylePreset {
+  name: string;
+  /** the kind of markup the style was saved from (it can be applied to any kind: adaptStyle) */
+  type: MarkupType;
+  style: MarkupStyle;
+}
+const PRESET_KEY = 'floor-stack-viewer/stylePresets';
+let presets: StylePreset[] | null = null;
+
+export function stylePresets(): StylePreset[] {
+  if (presets) return presets;
+  presets = [];
+  try {
+    const j = JSON.parse(localStorage.getItem(PRESET_KEY) ?? '[]');
+    for (const p of Array.isArray(j) ? j : []) {
+      const type = MARKUP_TYPES.find((t) => t === p?.type);
+      if (type && typeof p.name === 'string' && p.name.trim()) presets.push({ name: p.name.trim(), type, style: normaliseStyle(p.style, type) });
+    }
+  } catch { /* none saved, or storage blocked */ }
+  return presets;
+}
+function writePresets(): void {
+  try {
+    localStorage.setItem(PRESET_KEY, JSON.stringify(presets ?? []));
+  } catch { /* storage full or blocked: the presets last for this session */ }
+}
+/** Saves a style under a name; a preset of the same name is replaced. */
+export function saveStylePreset(name: string, type: MarkupType, style: MarkupStyle): void {
+  const list = stylePresets();
+  const p: StylePreset = { name: name.trim(), type, style: { ...style } };
+  const i = list.findIndex((x) => x.name.toLowerCase() === p.name.toLowerCase());
+  if (i >= 0) list[i] = p;
+  else list.push(p);
+  writePresets();
+}
+export function deleteStylePreset(name: string): void {
+  presets = stylePresets().filter((p) => p.name !== name);
+  writePresets();
 }
 
 /** Gives markups the copied formatting (one undo step). */
@@ -461,7 +689,7 @@ export function paste(): number {
     toast(`${level} is locked`);
     return 0;
   }
-  pushUndo();
+  pushUndo(beginEdit([]));
   const now = nowIso();
   const out: Markup[] = [];
   for (const c of MK.clip) {
@@ -488,13 +716,13 @@ export function paste(): number {
   }
   MK.list.push(...out);
   MK.selected = out.map((m) => m.id);
-  touched();
+  touched(out.map((m) => m.id));
   return out.length;
 }
 
 // ---------------------------------------------------------------- calibration
 export function setCalibration(sheetId: string, mmPerSheetPx: number | null): void {
-  pushUndo();
+  pushUndo(beginEdit([]));
   if (mmPerSheetPx && mmPerSheetPx > 0) MK.calibration[sheetId] = mmPerSheetPx;
   else delete MK.calibration[sheetId];
   touched();

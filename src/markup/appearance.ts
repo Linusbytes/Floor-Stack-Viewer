@@ -4,7 +4,7 @@
 // in any 2D frame (PDF points with y up, or canvas px with y down), so the
 // on-screen renderer can use them too and look the same as the exported PDF.
 import type { Pt } from '../types.ts';
-import { CLOSED_TYPES, type LineEnd, type Markup, type MarkupStyle } from './model.ts';
+import { CLOSED_TYPES, dashOf, type LineEnd, type Markup, type MarkupStyle } from './model.ts';
 
 // ---------------------------------------------------------------- shared geometry
 /** Radius of a cloud bump, in the same unit as the line width (points). */
@@ -259,7 +259,8 @@ export const NOTE_SIZE: [number, number] = [NOTE_W, NOTE_H];
 
 function strokeSetup(st: MarkupStyle): string {
   let s = `${rgbOps(st.stroke)} RG ${f(st.width)} w 1 j 1 J\n`;
-  if (st.line === 'dashed') s += `[${f(3 * Math.max(1, st.width))} ${f(3 * Math.max(1, st.width))}] 0 d\n`;
+  const dash = dashOf(st, st.width);
+  if (dash) s += `[${dash.map(f).join(' ')}] 0 d\n`;
   return s;
 }
 
@@ -457,7 +458,7 @@ export function buildAppearance(m: Markup, g: ApInput): ApResult {
       const closed = CLOSED_TYPES.includes(m.type);
       const pts = g.pts;
       const cloud = closed && (m.type === 'cloud' || st.line === 'cloud');
-      const R = cloudRadius(w);
+      const R = cloudRadius(w) * (st.cloud === 2 ? 1.8 : 1);
       pts.forEach((p) => b.add(p, pad + (cloud ? R * 1.1 : 0) + (closed ? 0 : end)));
       const pb = new Bounds();
       pts.forEach((p) => pb.add(p));

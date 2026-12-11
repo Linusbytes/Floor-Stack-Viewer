@@ -3,6 +3,7 @@
 // markup and flashes it. Exports the rows shown to Excel and PDF with crops.
 import * as A from '../actions.ts';
 import { S, toast } from '../state.ts';
+import { currentTab } from '../sideTabs.ts';
 import { ICONS } from '../markup/icons.ts';
 import {
   CATEGORIES,
@@ -47,7 +48,7 @@ export function initIssues(h: HTMLElement, cap: CaptureFn): void {
   host = h;
   capture = cap;
   onMarkups(() => {
-    if (host && host.offsetParent !== null) renderIssues();
+    if (host && currentTab() === 'issues' && document.body.dataset.side !== 'closed') renderIssues();
   });
 }
 
@@ -209,16 +210,31 @@ function linkFor(id: string): string {
   return `${location.origin}${location.pathname}${location.search}#issue=${encodeURIComponent(id)}`;
 }
 
+// The location picture of each issue takes a second or so to render. They are kept while nothing they show
+// has changed, so the second export (PDF after Excel, or the same again) does not render them all once more.
+const thumbs = new Map<string, IssueRow['thumb']>();
+let thumbsFor = '';
+
 async function rowsFor(ms: Markup[], withThumbs: boolean): Promise<IssueRow[]> {
   const out: IssueRow[] = [];
   let n = 0;
+  const st = S.settings;
+  const now = JSON.stringify([MK.rev, MK.editRev, MK.list.length, st.activeSets, st.depthAbove, st.depthBelow, st.ghostsOn, st.ghostOpacity, st.pickedLevels, st.levels, S.alignment, document.getElementById('view')?.clientWidth, document.getElementById('view')?.clientHeight]);
+  if (now !== thumbsFor) {
+    thumbsFor = now;
+    thumbs.clear();
+  }
   for (const m of ms) {
     const i = m.issue!;
     const b = bbox(m);
     let thumb: IssueRow['thumb'];
     if (withThumbs && capture) {
-      toast(`Rendering location ${++n}/${ms.length}…`);
-      thumb = (await capture(m, 900)) ?? undefined;
+      thumb = thumbs.get(m.id);
+      if (!thumb) {
+        toast(`Rendering location ${++n}/${ms.length}…`);
+        thumb = (await capture(m, 900)) ?? undefined;
+        if (thumb && thumbsFor === now) thumbs.set(m.id, thumb);
+      }
     }
     const sheet = S.project.sheets.find((s) => s.id === m.sheet);
     out.push({

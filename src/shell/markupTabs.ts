@@ -7,12 +7,13 @@ import { toggleLens } from '../lens.ts';
 import { alignTo, distribute, flip, reorder, rotate, sameSize, setBox, unionBox, type Edge } from '../markup/arrange.ts';
 import { fillAlphaOf } from '../markup/appearance.ts';
 import { exportMarkups, importMarkups } from '../markup/io.ts';
-import { FILLABLE_TYPES, LINE_ENDS, TEXT_TYPES, TOOL_NAMES, bbox, type LineEnd, type Markup, type MarkupStyle, type MarkupType } from '../markup/model.ts';
+import { BORDER_STYLES, FILLABLE_TYPES, LINE_ENDS, TEXT_TYPES, TOOL_NAMES, bbox, type LineEnd, type Markup, type MarkupStyle, type MarkupType } from '../markup/model.ts';
 import { gotoMarkup } from '../markup/nav.ts';
 import {
-  MK, copySelected, deleteMarkups, editMarkups, levelLocked, markupsChanged, mmPerStackPx, onMarkups, paste, pasteFormat, pushUndo,
-  savePrefs, selectedMarkups, setAreaMode, setPainter, shadeMode, sheetAt, touched,
+  MK, adaptStyle, beginEdit, copyFormat, copySelected, heat, deleteMarkups, deleteStylePreset, editMarkups, levelLocked, markupsChanged, mmPerStackPx, onMarkups, paste, pushUndo,
+  savePrefs, saveStylePreset, selectedMarkups, setAreaMode, setPainter, shadeMode, sheetAt, styleFor, stylePresets, touched, type StylePreset,
 } from '../markup/store.ts';
+import { colourPopup } from './colour.ts';
 import { S, emit, store, toast } from '../state.ts';
 import { icon } from './icons.ts';
 import { big, closeMenu, col, el, group, live, mini, popup, small } from './kit.ts';
@@ -39,28 +40,79 @@ const PRESETS: { name: string; fill: string; stroke: string }[] = [
   { name: 'Green', fill: '#66bb6a', stroke: '#2e7d32' },
   { name: 'Yellow', fill: '#ffee58', stroke: '#f9a825' },
 ];
-const PALETTE = [
-  '#000000', '#434343', '#666666', '#999999', '#b7b7b7', '#d9d9d9', '#efefef', '#ffffff',
-  '#c62828', '#e03131', '#ef5350', '#f08c00', '#f9a825', '#ffd43b', '#ffee58', '#fff9db',
-  '#2e7d32', '#2f9e44', '#66bb6a', '#0c8599', '#1565c0', '#1c7ed6', '#42a5f5', '#a5d8ff',
-  '#283593', '#3b5bdb', '#5c6bc0', '#6a1b9a', '#9c36b5', '#ab47bc', '#c2255c', '#f783ac',
-];
-
+/** outline-only styles beyond the six colours */
+const STROKE_ONLY: { name: string; stroke: string }[] = [{ name: 'Black', stroke: '#000000' }];
 const pentagon = (fill: string | null, stroke: string, size = 18) =>
   `<svg viewBox="0 0 20 20" width="${size}" height="${size}"><path d="M10 2l8 6-3 10H5L2 8z" fill="${fill ?? 'none'}" fill-opacity="0.7" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
 
-/** Large colour button: the square shows the colour; the palette has No Color and More Colors. */
-function colourBtn(label: string, value: string | null, pick: (v: string | null) => void, o: { none?: boolean; outline?: boolean } = {}): HTMLElement {
+/** Large colour button: the square shows the colour; the drop-down (colour.ts) has the palette, RGB / hex, the screen picker and No Color. */
+function colourBtn(label: string, value: string | null, pick: (v: string | null) => void, o: { none?: boolean; outline?: boolean; preview?: (v: string | null) => void } = {}): HTMLElement {
   const sq = el('span', { class: 'csq' + (value ? '' : ' none') + (o.outline ? ' outline' : ''), style: value ? `--c:${value}` : null });
-  const b: HTMLButtonElement = el('button', { type: 'button', class: 'rb big', title: `${label}${value ? ` ${value}` : ': none'}`, 'aria-label': label, 'aria-haspopup': 'menu',
-    onclick: () => {
-      const native = el('input', { type: 'color', value: value ?? '#ffffff', class: 'cnative', onchange: () => { closeMenu(); pick(native.value); } });
-      popup(b, el('div', { class: 'smenu cpal', role: 'menu' },
-        el('div', { class: 'cgrid' }, ...PALETTE.map((c) => el('button', { type: 'button', class: 'csw' + (c === value?.toLowerCase() ? ' on' : ''), style: `--c:${c}`, title: c, 'aria-label': c, onclick: () => { closeMenu(); pick(c); } }))),
-        o.none ? el('button', { type: 'button', class: 'cline', onclick: () => { closeMenu(); pick(null); } }, el('span', { class: 'csq none' }), 'No Color') : null,
-        el('label', { class: 'cline' }, native, 'More Colors…')));
-    } }, sq, el('span', { class: 'lb' }, label), el('span', { class: 'ct', html: icon('caret') }));
+  const b: HTMLButtonElement = el('button', { type: 'button', class: 'rb big', title: `${label}${value ? ` ${value}` : ': none'}`, 'aria-label': label, 'aria-haspopup': 'dialog',
+    onclick: () => colourPopup(b, value, pick, { none: o.none, preview: o.preview }) }, sq, el('span', { class: 'lb' }, label), el('span', { class: 'ct', html: icon('caret') }));
   return b;
+}
+
+/**
+ * Saved presets (kept in this browser, store.ts): a click applies one to the selection or the armed tool,
+ * ✕ deletes it, and the box at the foot saves the style showing now under a name.
+ */
+function presetPopup(anchor: HTMLElement, type: MarkupType, style: MarkupStyle, apply: (p: StylePreset) => void): void {
+  const name: HTMLInputElement = el('input', { type: 'text', class: 'pname', maxLength: 40, placeholder: 'Name of the new preset', 'aria-label': 'Preset name' });
+  const save = () => {
+    const n = name.value.trim();
+    if (!n) return name.focus();
+    const had = stylePresets().some((p) => p.name.toLowerCase() === n.toLowerCase());
+    saveStylePreset(n, type, style);
+    closeMenu();
+    toast(had ? `Preset “${n}” replaced` : `Preset “${n}” saved in this browser`);
+  };
+  const list = stylePresets();
+  const row = (p: StylePreset) => el('div', { class: 'prow' },
+    el('button', { type: 'button', class: 'papply', title: `Apply “${p.name}” (saved from a ${TOOL_NAMES[p.type]})`, onclick: () => { closeMenu(); apply(p); } },
+      el('span', { class: 'pico', html: pentagon(p.style.fill, p.style.stroke, 16) }), el('span', { class: 'ml' }, p.name), el('span', { class: 'mk' }, TOOL_NAMES[p.type])),
+    el('button', { type: 'button', class: 'pdel', title: `Delete “${p.name}”`, 'aria-label': `Delete ${p.name}`, onclick: () => { deleteStylePreset(p.name); presetPopup(anchor, type, style, apply); } }, '✕'));
+  const m = el('div', { class: 'cpop ppop', role: 'dialog', 'aria-label': 'Style presets' },
+    el('div', { class: 'chead' }, 'Saved presets'),
+    list.length ? el('div', { class: 'plist' }, ...list.map(row)) : el('div', { class: 'pnone' }, 'None yet. Set the style you want, then save it below.'),
+    el('div', { class: 'chead' }, 'Save this style'),
+    el('div', { class: 'ccustom' }, name, el('button', { type: 'button', class: 'cbtn strong', onclick: save }, 'Save')));
+  m.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') return;
+    e.stopPropagation();
+    if (e.key === 'Enter' && e.target === name) save();
+  });
+  popup(anchor, m);
+}
+
+function presetBtn(type: MarkupType, style: MarkupStyle, apply: (p: StylePreset) => void): HTMLElement {
+  const b: HTMLElement = small('swatch-book', 'Presets', () => presetPopup(b, type, style, apply), { fam: 'note', tip: 'Saved style presets: apply one, or save this style under a name. Kept in this browser' });
+  b.append(el('span', { class: 'ct', html: icon('caret') }));
+  return b;
+}
+
+/** A drawn sample of a line: its width in points, its dashes, or a cloudy edge. */
+function lineSample(o: { width?: number; dash?: number[]; cloud?: number }): string {
+  const w = Math.max(0.5, Math.min(11, o.width ?? 1.4));
+  if (o.cloud) {
+    const r = o.cloud === 2 ? 5 : 3.2;
+    let d = 'M2 9';
+    for (let x = 2; x + 2 * r <= 38.01; x += 2 * r) d += ` a${r} ${r} 0 0 1 ${2 * r} 0`;
+    return `<svg viewBox="0 0 40 12" width="40" height="12"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>`;
+  }
+  return `<svg viewBox="0 0 40 12" width="40" height="12"><line x1="1" y1="6" x2="39" y2="6" stroke="currentColor" stroke-width="${o.width === 0 ? 0 : w}"${o.dash ? ` stroke-dasharray="${o.dash.join(' ')}"` : ''}/></svg>`;
+}
+
+/** A field whose drop-down shows each choice drawn (line widths, border styles), as the lists in PDF-XChange. */
+function sampleField(label: string, items: { sample: string; text: string; on: boolean; pick: () => void }[], tip: string): HTMLElement {
+  const cur = items.find((i) => i.on);
+  const b: HTMLButtonElement = el('button', { type: 'button', class: 'rcombo sbox', 'aria-haspopup': 'menu', 'aria-label': label,
+    onclick: () => {
+      const m = el('div', { class: 'smenu lpop', role: 'menu' }, ...items.map((i) => el('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(i.on), class: i.on ? 'on' : '', onclick: () => { closeMenu(); i.pick(); } },
+        el('span', { class: 'ls', html: i.sample }), el('span', { class: 'ml' }, i.text))));
+      popup(b, m);
+    } }, el('span', { class: 'ls', html: cur?.sample ?? '' }), el('span', { class: 'st' }, cur?.text ?? ''), el('span', { class: 'ct', html: icon('caret') }));
+  return el('label', { class: 'rfield', title: tip }, el('span', { class: 'lb' }, label), b);
 }
 
 function field(label: string, options: [string, string][], value: string, set: (v: string) => void, tip?: string): HTMLElement {
@@ -71,23 +123,46 @@ function field(label: string, options: [string, string][], value: string, set: (
 let fmtSig = '';
 function formatGroups(a: MarkupTabActions): Node[] {
   const sel = selectedMarkups();
-  const toolType = armed();
+  // A selection comes first: the shape just drawn stays selected while its tool is armed, and the tab is about it.
+  const toolType = sel.length ? null : armed();
   const style: MarkupStyle | null = toolType ? MK.toolStyle : sel[0]?.style ?? null;
   const type: MarkupType | null = toolType ?? sel[0]?.type ?? null;
   if (!style || !type) return [];
   const ids = sel.map((m) => m.id);
+  // ... and the armed tool follows what is changed on its own shapes, so the next one is drawn the same way
+  const drawn = armed() === 'area' && shadeMode() ? 'polygon' : armed();
+  const follow = () => (!toolType && drawn && MK.toolStyle && sel.every((m) => m.type === drawn) ? MK.toolStyle : null);
   const set = (patch: Partial<MarkupStyle>) => {
     if (toolType && MK.toolStyle) {
       Object.assign(MK.toolStyle, patch);
       fmtSig = '';
       markupsChanged();
-    } else editMarkups(ids, (m) => Object.assign(m.style, patch));
+    } else {
+      const t = follow();
+      if (t) Object.assign(t, patch);
+      editMarkups(ids, (m) => Object.assign(m.style, patch));
+    }
   };
   /** preview while a slider is dragged; committed (one undo step) when it is released */
   const preview = (patch: Partial<MarkupStyle>) => {
     if (toolType && MK.toolStyle) Object.assign(MK.toolStyle, patch);
-    else for (const m of sel) Object.assign(m.style, patch);
+    else {
+      for (const m of sel) Object.assign(m.style, patch);
+      heat(ids); // drawn live while they change (the markup pictures are rebuilt once this settles)
+    }
     emit('render');
+  };
+  const applyPreset = (p: StylePreset) => {
+    if (toolType && MK.toolStyle) {
+      MK.toolStyle = adaptStyle(toolType === 'area' && shadeMode() ? 'polygon' : toolType, MK.toolStyle, p.style);
+      fmtSig = '';
+      markupsChanged();
+    } else {
+      const t = follow();
+      if (t && drawn) MK.toolStyle = adaptStyle(drawn as MarkupType, t, p.style);
+      editMarkups(ids, (m) => { m.style = adaptStyle(m.type, m.style, p.style); });
+    }
+    toast(`Preset “${p.name}” applied`);
   };
   const range = (label: string, ic: string, value: number, min: number, key: 'opacity' | 'fillOpacity', tip: string) => {
     const out = el('output', null, `${value}%`);
@@ -106,21 +181,33 @@ function formatGroups(a: MarkupTabActions): Node[] {
       return el('button', { type: 'button', class: 'rb mini gal', title: name, 'aria-label': name, html: pentagon(filled ? p.fill : null, filled ? p.stroke : p.fill),
         onclick: () => set(filled ? { stroke: p.stroke, fill: p.fill, fillMode: 'solid', ...(type === 'area' ? { textColor: p.stroke } : {}) } : { stroke: p.fill, ...(fillable ? { fill: null } : {}) }) });
     };
-    out.push(group('Shape Style', el('div', { class: 'rgal' }, ...(fillable ? PRESETS.map((p) => sw(p, true)) : []), ...PRESETS.map((p) => sw(p, false)))));
+    // the whole gallery with names, as a drop-down (the ribbon shows the twelve colours)
+    const all: { name: string; html: string; run: () => void }[] = [
+      ...(fillable ? PRESETS.map((p) => ({ name: p.name, html: pentagon(p.fill, p.stroke, 30), run: () => set({ stroke: p.stroke, fill: p.fill, fillMode: 'solid' as const, ...(type === 'area' ? { textColor: p.stroke } : {}) }) })) : []),
+      ...[...PRESETS.map((p) => ({ name: p.name, stroke: p.fill })), ...STROKE_ONLY].map((p) => ({ name: `${p.name} Stroke`, html: pentagon(null, p.stroke, 30), run: () => set({ stroke: p.stroke, ...(fillable ? { fill: null } : {}) }) })),
+    ];
+    const more: HTMLButtonElement = el('button', { type: 'button', class: 'rb mini galmore', title: 'All shape styles, with their names', 'aria-label': 'All shape styles', 'aria-haspopup': 'menu', html: icon('caret'),
+      onclick: () => popup(more, el('div', { class: 'cpop galpop', role: 'menu', 'aria-label': 'Shape styles' }, ...all.map((s) => el('button', { type: 'button', class: 'galtile', onclick: () => { closeMenu(); s.run(); } }, el('span', { html: s.html }), el('span', { class: 'lb' }, s.name))))) });
+    out.push(group('Shape Style', el('div', { class: 'rgal' }, ...(fillable ? PRESETS.map((p) => sw(p, true)) : []), ...PRESETS.map((p) => sw(p, false))), more));
   }
 
   const colours: Node[] = [];
-  if (fillable || type === 'note') colours.push(colourBtn('Fill Color', style.fill, (v) => set({ fill: v }), { none: type !== 'note' }));
-  if (type !== 'note') colours.push(colourBtn(type === 'stamp' ? 'Stamp Color' : 'Stroke Color', style.stroke, (v) => v && set(type === 'stamp' ? { stroke: v, textColor: v } : { stroke: v }), { outline: true }));
-  if (isText) colours.push(colourBtn('Text Color', style.textColor, (v) => v && set({ textColor: v })));
+  if (fillable || type === 'note') colours.push(colourBtn('Fill Color', style.fill, (v) => set({ fill: v }), { none: type !== 'note', preview: (v) => preview({ fill: v }) }));
+  if (type !== 'note' && type !== 'highlight') colours.push(colourBtn(type === 'stamp' ? 'Stamp Color' : 'Stroke Color', style.stroke, (v) => v && set(type === 'stamp' ? { stroke: v, textColor: v } : { stroke: v }), { outline: true, preview: (v) => v && preview(type === 'stamp' ? { stroke: v, textColor: v } : { stroke: v }) }));
+  if (isText) colours.push(colourBtn('Text Color', style.textColor, (v) => v && set({ textColor: v }), { preview: (v) => v && preview({ textColor: v }) }));
   const lines: Node[] = [];
-  if (type !== 'note' && type !== 'typewriter') {
-    const widths = [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
+  if (type !== 'note' && type !== 'typewriter' && type !== 'highlight') {
+    const widths = [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10, 12];
     const cur = widths.find((w) => Math.abs(style.width - w) < 1e-6);
-    lines.push(field('Width', [...(cur == null ? [[String(style.width), `${style.width} pt`] as [string, string]] : []), ...widths.map((w) => [String(w), `${w} pt`] as [string, string])], String(style.width), (v) => set({ width: Number(v) }), 'Line width in points on the printed sheet'));
+    lines.push(sampleField('Width', [...(cur == null ? [style.width] : []), ...widths].map((w) => ({ sample: lineSample({ width: w }), text: `${w} pt`, on: Math.abs(style.width - w) < 1e-6, pick: () => set({ width: w }) })), 'Line width in points on the printed sheet'));
   }
   if (!['note', 'typewriter', 'stamp', 'highlight', 'ink'].includes(type)) {
-    lines.push(field('Border', [['solid', 'Solid'], ['dashed', 'Dashed'], ...(['polygon', 'cloud', 'area'].includes(type) ? [['cloud', 'Cloudy'] as [string, string]] : [])], style.line, (v) => set({ line: v as MarkupStyle['line'] }), 'Border style'));
+    const cloudy = ['polygon', 'cloud', 'area'].includes(type);
+    const same = (b: (typeof BORDER_STYLES)[number]) => b.line === style.line && (b.line !== 'dashed' || (style.dash ?? [3, 3]).join() === b.dash!.join()) && (b.line !== 'cloud' || (style.cloud ?? 1) === (b.cloud ?? 1));
+    lines.push(sampleField('Border', BORDER_STYLES.filter((b) => cloudy || b.line !== 'cloud').map((b) => ({
+      sample: lineSample({ dash: b.dash, cloud: b.line === 'cloud' ? b.cloud ?? 1 : undefined }), text: b.name, on: same(b),
+      pick: () => set({ line: b.line, dash: b.dash ? [...b.dash] : undefined, cloud: b.cloud }),
+    })), 'Border style: solid, a dash pattern (in line widths), or a cloudy edge'));
   }
   if (fillable && type !== 'highlight') {
     lines.push(field('Blend', [['normal', 'Normal'], ['multiply', 'Multiply']], style.blend === 'multiply' ? 'multiply' : 'normal', (v) => set({ blend: v === 'multiply' ? 'multiply' : undefined }), 'Blend mode: Multiply keeps the drawing under a fill dark and readable'));
@@ -163,18 +250,40 @@ function formatGroups(a: MarkupTabActions): Node[] {
 
   const shadeTool = toolType === 'area' && shadeMode();
   const defName = shadeTool ? 'Shade' : TOOL_NAMES[type];
-  out.push(group('Style Tools', col(
-    small('pin', 'Set as Default', () => {
-      if (shadeTool) MK.prefs.shadeStyle = { ...style };
-      else MK.prefs.defaults[type] = { ...style };
-      savePrefs();
-      toast(`Default style for ${defName} saved`);
-    }, { fam: 'note', tip: `New ${defName} markups start with this style` }),
-    !toolType && sel.length ? small('paintbrush', 'Format Painter', () => setPainter(!MK.painter), { fam: 'note', cls: MK.painter ? 'on' : '', tip: 'Copy this formatting, then click other markups (Esc ends). Ctrl+Alt+C copies, Ctrl+Alt+V applies' }) : null,
-    !toolType && sel.length && MK.styleClip && !MK.painter ? small('pasteFormat', 'Paste Format', () => {
-      const n = pasteFormat(ids);
-      if (n) toast(`Formatting applied to ${n} markup${n > 1 ? 's' : ''}`);
-    }, { key: 'Ctrl+Alt+V' }) : null)));
+  // Style Tools: one menu, as in PDF-XChange (copy / apply a style, the defaults), with the saved presets and
+  // the painter beside it
+  const saveDefault = () => {
+    if (shadeTool) MK.prefs.shadeStyle = { ...style };
+    else MK.prefs.defaults[type] = { ...style };
+    savePrefs();
+    toast(`Default style for ${defName} saved`);
+  };
+  /** applies a style, or the named part of it, to the selection (one undo step) or to the armed tool */
+  const applyStyle = (src: MarkupStyle, keys: (keyof MarkupStyle)[] | null, what: string) => {
+    const part = (own: MarkupStyle): MarkupStyle => (keys ? ({ ...own, ...Object.fromEntries(keys.map((k) => [k, src[k]])) } as MarkupStyle) : src);
+    if (toolType && MK.toolStyle) {
+      MK.toolStyle = adaptStyle(shadeTool ? 'polygon' : toolType, MK.toolStyle, part(MK.toolStyle));
+      fmtSig = '';
+      markupsChanged();
+    } else editMarkups(ids, (m) => { m.style = adaptStyle(m.type, m.style, part(m.style)); });
+    toast(what);
+  };
+  const LOOK: (keyof MarkupStyle)[] = ['stroke', 'fill', 'fillMode', 'opacity', 'fillOpacity', 'blend', 'width', 'line', 'dash', 'cloud'];
+  const TEXT: (keyof MarkupStyle)[] = ['fontSize', 'textColor'];
+  const clip = MK.styleClip;
+  const tools: HTMLElement = big('swatch-book', 'Style Tools', null, { menu: () => [
+    { label: 'Copy Style', icon: 'paintbrush', fam: 'note', key: 'Ctrl+Alt+C', disabled: !!toolType || !sel.length, run: () => { if (copyFormat()) { toast('Style copied'); markupsChanged(); } } },
+    { label: 'Apply Copied Style', icon: 'pasteFormat', key: 'Ctrl+Alt+V', disabled: !clip, run: () => { if (clip) applyStyle(clip, null, 'Copied style applied'); } },
+    null,
+    { label: 'Apply Copied Appearance', disabled: !clip, run: () => { if (clip) applyStyle(clip, LOOK, 'Copied colours, width and border applied'); } },
+    { label: 'Apply Copied Text Style', disabled: !clip || !isText, run: () => { if (clip) applyStyle(clip, TEXT, 'Copied text size and colour applied'); } },
+    null,
+    { label: 'Make Current Properties Default', icon: 'pin', fam: 'note', run: saveDefault },
+    { label: 'Apply Default Properties', run: () => applyStyle(shadeTool && MK.prefs.shadeStyle ? MK.prefs.shadeStyle : styleFor(type), null, `Default ${defName} style applied`) },
+  ], fam: 'note', tip: 'Copy a style and apply it elsewhere; make this style the default for new markups, or go back to the default' });
+  out.push(group('Style Tools', tools, col(
+    presetBtn(type, style, applyPreset),
+    !toolType && sel.length ? small('paintbrush', 'Format Painter', () => setPainter(!MK.painter), { fam: 'note', cls: MK.painter ? 'on' : '', tip: 'Copy this formatting, then click other markups (Esc ends). Ctrl+Alt+C copies, Ctrl+Alt+V applies' }) : null)));
 
   if (!toolType && sel.length) {
     // "Layer" in PDF-XChange; here a markup belongs to one level of the stack
@@ -222,7 +331,7 @@ function arrange(fn: (ms: Markup[]) => void, min = 1): void {
 }
 function zOrder(how: Parameters<typeof reorder>[2]): void {
   if (!MK.selected.length) return;
-  pushUndo();
+  pushUndo(beginEdit([]));
   MK.list = reorder(MK.list, MK.selected, how);
   touched();
 }
@@ -356,7 +465,7 @@ export function registerMarkupTabs(a: MarkupTabActions): void {
       const host = el('div', { class: 'rfmt' });
       live(() => {
         const sel = selectedMarkups();
-        const sig = JSON.stringify([armed(), sel.map((m) => [m.id, m.type, m.level, m.issue?.id]), armed() ? MK.toolStyle : sel[0]?.style, MK.prefs.areaMode, MK.painter, !!MK.styleClip]);
+        const sig = JSON.stringify([armed(), sel.map((m) => [m.id, m.type, m.level, m.issue?.id]), sel.length ? sel[0].style : MK.toolStyle, MK.prefs.areaMode, MK.painter, !!MK.styleClip]);
         // never rebuilt under a slider that is being dragged
         if (sig === fmtSig || (host.contains(document.activeElement) && (document.activeElement as HTMLInputElement).type === 'range')) return;
         fmtSig = sig;

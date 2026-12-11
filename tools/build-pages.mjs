@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const srcProject = path.join(root, 'public', 'project');
-const dstProject = path.join(dist, 'project');
+// --sample: the project is published as the tutorial's sample (dist/sample/) and not as the project that opens
+// at start, so the hosted viewer starts empty and anyone can bring their own drawings.
+const asSample = process.argv.includes('--sample');
+const folder = asSample ? 'sample' : 'project';
+const dstProject = path.join(dist, folder);
+fs.rmSync(path.join(dist, asSample ? 'project' : 'sample'), { recursive: true, force: true }); // not both
 
 if (!fs.existsSync(path.join(dist, 'index.html'))) {
   console.error('Error: dist/index.html is missing. Run "npm run build" first.');
@@ -21,7 +26,7 @@ if (!fs.existsSync(path.join(srcProject, 'project.json'))) {
   process.exit(1);
 }
 
-console.log('Copying public/project -> dist/project ...');
+console.log(`Copying public/project -> dist/${folder} ...`);
 fs.rmSync(dstProject, { recursive: true, force: true });
 fs.cpSync(srcProject, dstProject, { recursive: true });
 fs.writeFileSync(path.join(dist, '.nojekyll'), '');
@@ -63,4 +68,4 @@ if (missing.length) {
   process.exit(1);
 }
 
-console.log(`Static Pages bundle ready in dist/ (${proj.sheets.length} sheets verified, .nojekyll written).`);
+console.log(`Static Pages bundle ready in dist/ (${proj.sheets.length} sheets verified in dist/${folder}, .nojekyll written).` + (asSample ? ' The viewer starts empty; the sheets are the tutorial sample.' : ''));

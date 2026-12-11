@@ -35,6 +35,8 @@ interface Src {
   /** the stage-1 picture, compressed (kept; the decoded one may be let go) */
   stage1Blob: Promise<Blob | null> | null;
   preview: Promise<string> | null;
+  /** the small whole-sheet picture for the locator (localThumb) */
+  thumb: Promise<string> | null;
   /** image sheets: the picture at full sheet size */
   full: Promise<ImageBitmap> | null;
   used: number;
@@ -58,6 +60,11 @@ let prefix = 'default/';
 let tick = 0;
 
 /** IndexedDB keys of the open project's drawings start with this. */
+/** Key, in the 'tiles' store, of something derived from an uploaded sheet (it goes when the sheet is removed or replaced). */
+export function localCacheKey(sheetId: string, what: string): string {
+  return prefix + sheetId + '/' + what;
+}
+
 export function setLocalProject(name: string): void {
   prefix = encodeURIComponent(name) + '/';
 }
@@ -226,7 +233,7 @@ export function registerLocal(sheet: SheetInfo, blob: Blob, kind: 'pdf' | 'image
   else delete sheet.pdf;
   sheet.local = kind;
   const lp = kind === 'image' ? sheet.maxLevel : stage1Level(sheet.width, sheet.height, sheet.maxLevel);
-  srcs.set(sheet.id, { sheet, kind, blob, url, lp, stage1: null, stage1Blob: null, preview: null, full: null, used: 0, decoded: false, draft: null, look: null, lookDone: null });
+  srcs.set(sheet.id, { sheet, kind, blob, url, lp, stage1: null, stage1Blob: null, preview: null, thumb: null, full: null, used: 0, decoded: false, draft: null, look: null, lookDone: null });
 }
 
 export function isRegistered(id: string): boolean {
@@ -239,6 +246,7 @@ export function dropLocal(id: string, alsoStored = true): void {
   if (s) {
     releaseUrl(s.blob);
     void s.preview?.then((u) => URL.revokeObjectURL(u)).catch(() => {});
+    void s.thumb?.then((u) => URL.revokeObjectURL(u)).catch(() => {});
     srcs.delete(id);
   }
   for (const k of [...mem.keys()]) if (k.startsWith(id + '/')) memDel(k);
@@ -416,6 +424,34 @@ export function localPreview(sheet: SheetInfo): Promise<string> {
       return URL.createObjectURL(b);
     });
   return s.preview;
+}
+
+/** Longest side of the locator's picture: what preview.jpg of a project sheet has. */
+const THUMB_PX = 1600;
+/**
+ * A small whole-sheet picture for the locator (an object URL). The stage-1 picture is up to 4096 px, and a
+ * picture that size is decoded on the main thread the first time the locator draws it: 0.7 to 1.4 s with the
+ * page not answering (docs/performance-report.md, fix 7). This one is reduced off the main thread, once.
+ */
+export function localThumb(sheet: SheetInfo): Promise<string> {
+  const s = srcs.get(sheet.id);
+  if (!s) return Promise.reject(new Error('not a local sheet'));
+  s.thumb ??= stage1(s)
+    .then(() => s.stage1Blob!)
+    .then(async (b) => {
+      if (!b) throw new Error('no preview');
+      if (typeof OffscreenCanvas === 'undefined') return URL.createObjectURL(b);
+      const wide = sheet.width >= sheet.height;
+      const bmp = await createImageBitmap(b, { ...(wide ? { resizeWidth: THUMB_PX } : { resizeHeight: THUMB_PX }), resizeQuality: 'medium' });
+      try {
+        const c = new OffscreenCanvas(bmp.width, bmp.height);
+        c.getContext('2d')!.drawImage(bmp, 0, 0);
+        return URL.createObjectURL(await c.convertToBlob({ type: 'image/webp', quality: 0.85 }));
+      } finally {
+        bmp.close();
+      }
+    });
+  return s.thumb;
 }
 
 /** Renders stage 1 ahead of need (a sheet was added: it should appear as soon as possible). */

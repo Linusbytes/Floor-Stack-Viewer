@@ -11,7 +11,7 @@ import { drawToolOverlay } from './markup/tools.ts';
 import { drawSearchHits } from './search/searchUi.ts';
 import { SHARP_FROM, SharpPass, type SharpWant } from './sharp.ts';
 import { onThinLines, thinLines } from './lineWeights.ts';
-import { holdWarmWhile, pdfUserBusy, warmSheets } from './pdfdocs.ts';
+import { holdWarmWhile, pdfKeep, pdfQuiet, pdfUserBusy, warmSheets } from './pdfdocs.ts';
 import {
   S,
   alignMat,
@@ -30,6 +30,7 @@ import {
   riserVisible,
   serviceStyle,
   sheetById,
+  setOpacity,
   sheetsAt,
   targets,
   type Riser,
@@ -121,7 +122,7 @@ export class Renderer {
     }
     on('render', () => this.request());
     // background PDF warm-up only while what is on screen is complete and sharp
-    holdWarmWhile(() => !this.complete || (this.sharp?.busy ?? 0) > 0 || this.hold);
+    holdWarmWhile(() => !this.complete || (this.sharp?.busy ?? 0) > 0 || (this.sharp?.aheadBusy ?? 0) > 0 || this.hold);
     onThinLines(() => {
       this.sharp?.reset();
       this.request();
@@ -194,8 +195,16 @@ export class Renderer {
     return best && { key: best.key, focus: best.focus };
   }
 
+  /** A picture is being taken: everything is drawn in full, now (no ready-made markup picture that may be catching up). */
+  private exact = false;
+
   toBlob(): Promise<Blob | null> {
-    this.draw();
+    this.exact = true;
+    try {
+      this.draw();
+    } finally {
+      this.exact = false;
+    }
     return new Promise((res) => this.canvas.toBlob(res, 'image/png'));
   }
 
@@ -355,7 +364,7 @@ export class Renderer {
       for (const i of order) {
         const alpha = levelOpacity(i);
         if (alpha < 0.004) continue;
-        for (const sheet of sheetsAt(i)) this.drawSheet(sheet, alpha, null, 0);
+        for (const sheet of sheetsAt(i)) this.drawSheet(sheet, alpha * setOpacity(sheet.set), null, 0);
       }
     }
     if (!viaGL && S.mode !== 'align') this.drawLens2d();
@@ -370,7 +379,7 @@ export class Renderer {
     if (S.mode !== 'align') drawPins(ctx, this);
     if (S.mode !== 'align') {
       ctx.globalAlpha = 1;
-      drawMarkups(ctx, this); // comments, shapes, stamps, measurements (markup/draw.ts)
+      drawMarkups(ctx, this, this.hold || this.exact); // comments, shapes, stamps, measurements (markup/draw.ts)
       drawSearchHits(ctx, this, S.levels[Math.round(S.focusPos)]);
       drawToolOverlay(ctx, this); // the markup being drawn, snap marker
     }
@@ -430,8 +439,14 @@ export class Renderer {
       for (const i of order) {
         const alpha = levelOpacity(i);
         if (alpha < 0.004) continue;
-        const style: SheetStyle = { alpha, tint: null, tintAmt: 0, filter: 0, halftone: 0 };
-        for (const sheet of sheetsAt(i)) put(sheet, style);
+        // the layers of a floor, bottom first: the lowest is multiplied onto the floors under it as before,
+        // each layer above it covers the ones below where it has ink (so the order shows once opacities differ)
+        let n = 0;
+        for (const sheet of sheetsAt(i)) {
+          const a = alpha * setOpacity(sheet.set);
+          if (a < 0.004) continue;
+          put(sheet, { alpha: a, tint: null, tintAmt: 0, filter: 0, halftone: 0, over: n++ > 0 });
+        }
       }
     }
 
@@ -449,6 +464,10 @@ export class Renderer {
     this.ctx.drawImage(gl.canvas, 0, 0);
   }
 
+  /** the view (viewSig) whose neighbouring floors are being made sharp ahead */
+  private aheadFor = '';
+  private aheadTimer = 0;
+
   private runSharpen(): void {
     this.sharpTimer = 0;
     this.sharpen();
@@ -462,7 +481,10 @@ export class Renderer {
     if (key === this.warmKey) return;
     this.warmKey = key;
     const order = S.levels.map((_, i) => i).filter((i) => i === S.focus || isGhost(i)).sort((a, b) => Math.abs(a - S.focus) - Math.abs(b - S.focus));
-    warmSheets(S.base, order.flatMap((i) => sheetsAt(i)));
+    const sheets = order.flatMap((i) => sheetsAt(i));
+    // room for what is in view plus the floor above and below it (pre-sharpened, see sharpen)
+    pdfKeep(sheets.length + 2 * S.settings.activeSets.length);
+    warmSheets(S.base, sheets);
   }
 
   private sharpen(): void {
@@ -475,11 +497,25 @@ export class Renderer {
       return;
     }
     const vm = this.viewMat();
-    for (const i of [S.focus - 1, S.focus + 1]) {
+    // The floor above and the floor below are made sharp ahead of a level step, at any zoom (like the focus
+    // floor), so the step shows crisp linework at once instead of tiles first. They wait for the view's own
+    // sheets (`later`) and for a quiet moment; once begun for a view they are finished.
+    if (this.aheadFor !== this.viewSig) this.aheadFor = pdfQuiet() ? this.viewSig : '';
+    const ahead = this.aheadFor === this.viewSig;
+    for (const i of [S.focus + 1, S.focus - 1]) {
       if (i < 0 || i >= S.levels.length || !levelSettings(i).visible) continue;
-      for (const sheet of sheetsAt(i)) if (!list.some((w) => w.sheet === sheet)) list.push({ sheet, m: mul(vm, alignMat(sheet.id)) });
+      for (const sheet of sheetsAt(i)) {
+        // (a neighbouring floor that shows as a ghost is in the list already, to be sharpened only when zoomed in)
+        const have = list.find((w) => w.sheet === sheet);
+        if (!have) list.push({ sheet, m: mul(vm, alignMat(sheet.id)), always: ahead, later: true });
+        else if (!have.always && ahead && Math.hypot(have.m[0], have.m[1]) <= SHARP_FROM) Object.assign(have, { always: true, later: true });
+      }
     }
     this.sharp.want(list, this.canvas.width, this.canvas.height);
+    if (!ahead) {
+      clearTimeout(this.aheadTimer);
+      this.aheadTimer = window.setTimeout(() => !this.sharpTimer && this.runSharpen(), 800);
+    }
     emit('status');
   }
 
@@ -642,10 +678,11 @@ export class Renderer {
     if (this.gl?.ok) {
       const vm = this.viewMat();
       const span = depthReach() + 2;
+      this.gl.preloadBegin();
       for (let i = 0; i < S.levels.length; i++)
         for (const sheet of sheetsAt(i)) {
           const near = Math.abs(i - S.focus) <= span || isGhost(i);
-          this.gl.preload(sheet, near ? mul(vm, alignMat(sheet.id)) : [1, 0, 0, 1, 1e9, 1e9]);
+          this.gl.preload(sheet, near ? mul(vm, alignMat(sheet.id)) : [1, 0, 0, 1, 1e9, 1e9], true, i === S.focus);
         }
       return;
     }

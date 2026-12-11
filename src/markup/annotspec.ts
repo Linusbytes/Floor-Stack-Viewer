@@ -18,6 +18,7 @@ import {
   toolDefaults,
   type Issue,
   type LineEnd,
+  dashOf,
   type Markup,
   type MarkupType,
   type ReviewState,
@@ -157,13 +158,13 @@ export function buildSpecs(sheet: SheetCtx, geom: PageGeom, markups: Markup[], l
       contents: contentsOf(m, lab),
       c: rgbArray(st.stroke),
       ca: fixed(st.opacity),
-      bs: { w: fixed(st.width), s: st.line === 'dashed' ? 'D' : 'S', ...(st.line === 'dashed' ? { d: [fixed(3 * Math.max(1, st.width)), fixed(3 * Math.max(1, st.width))] } : {}) },
+      bs: { w: fixed(st.width), s: st.line === 'dashed' ? 'D' : 'S', ...(st.line === 'dashed' ? { d: dashOf(st, st.width)!.map(fixed) } : {}) },
       f: 4,
       m: dateOf(m.modified) ?? dateOf(m.created) ?? new Date(),
       creation: dateOf(m.created),
       ewc: JSON.stringify(ewcJson),
       ...(m.issue ? { ewcIssue: JSON.stringify(m.issue) } : {}),
-      ap: { ops: ap.ops, bbox: rect, font: ap.usesFont, bold: ap.usesBold, ca: st.opacity, fillCa: st.opacity * ap.fillAlpha, ...(st.blend === 'multiply' ? { bm: 'Multiply' as const } : {}) },
+      ap: { ops: ap.ops, bbox: rect, font: ap.usesFont, bold: ap.usesBold, ca: st.opacity, fillCa: st.opacity * ap.fillAlpha, ...(st.blend === 'multiply' || m.type === 'highlight' ? { bm: 'Multiply' as const } : {}) },
     };
     const ic = st.fill ? rgbArray(st.fill) : undefined;
     const measure = mmPerPt ? { r: `1 mm = ${fixed((mmPerPt * 72) / 25.4)} mm`, mmPerPt } : undefined;
@@ -224,7 +225,7 @@ export function buildSpecs(sheet: SheetCtx, geom: PageGeom, markups: Markup[], l
         s.vertices = flat(pts);
         s.ic = ic;
         if (m.type === 'cloud' || st.line === 'cloud') {
-          s.be = { s: 'C', i: 1 };
+          s.be = { s: 'C', i: st.cloud === 2 ? 2 : 1 };
           s.bs = { w: fixed(st.width), s: 'S' };
         }
         if (m.type === 'area') {
@@ -358,8 +359,16 @@ function markupOf(s: Spec, sheet: SheetCtx, geom: PageGeom): Markup | null {
   if (s.bs && type !== 'typewriter') {
     style.width = s.bs.w;
     if (style.line !== 'cloud') style.line = s.bs.s === 'D' ? 'dashed' : 'solid';
+    // the pattern as written (in line widths), unless it is the plain 3-3 one
+    const d = s.bs.s === 'D' && Array.isArray(s.bs.d) && s.bs.d.length >= 2 ? s.bs.d.map((v: number) => Math.round((v / Math.max(1, s.bs!.w)) * 100) / 100) : null;
+    if (style.line === 'dashed' && d && d.join() !== '3,3' && d.every((v: number) => v > 0)) style.dash = d;
+    else delete style.dash;
   }
-  if (s.be?.s === 'C') style.line = 'cloud';
+  if (s.be?.s === 'C') {
+    style.line = 'cloud';
+    if (s.be.i === 2) style.cloud = 2;
+    else delete style.cloud;
+  }
   else if (style.line === 'cloud' && s.subtype === 'Polygon' && !s.be) style.line = 'solid';
   if (typeof s.ca === 'number') style.opacity = s.ca;
   if (s.subtype === 'FreeText') {

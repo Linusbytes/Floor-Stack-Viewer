@@ -18,7 +18,14 @@ export function pdfjs(): Promise<PdfJs> {
   return lib;
 }
 
-const KEEP = 8; // parsed documents kept (each runs in its own pdf.js worker)
+// Parsed documents kept (each runs in its own pdf.js worker). Eight covers one sheet set with a floor either
+// side; with two sets on, or a deeper window, the levels in view alone need more, and each level step would
+// throw out a document the next step parses again. The renderer says how many the view needs (pdfKeep).
+let KEEP = 8;
+/** At least `n` parsed documents are kept (between 8 and 16). */
+export function pdfKeep(n: number): void {
+  KEEP = Math.max(8, Math.min(16, Math.round(n)));
+}
 const docs = new Map<string, { doc: Promise<PdfDoc>; used: number }>();
 let tick = 0;
 
@@ -39,6 +46,11 @@ export function pdfDoc(url: string): Promise<PdfDoc> {
     void old[1].doc.then((x) => x.destroy()).catch(() => {});
   }
   return d.doc;
+}
+
+/** The parsed document at url if the plan has it open already (nothing is opened or thrown out for the asking). */
+export function pdfDocIfOpen(url: string): Promise<PdfDoc> | null {
+  return docs.get(url)?.doc ?? null;
 }
 
 export function sheetPdfUrl(base: string, sheet: SheetInfo): string {

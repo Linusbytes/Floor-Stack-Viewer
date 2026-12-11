@@ -354,3 +354,72 @@ export async function readPdfAnnotations(bytes: Uint8Array, sheet: SheetCtx, pag
   }
   return { annots: importSpecs(specs, sheet, geom), geom };
 }
+
+// ---------------------------------------------------------------- a drawing without its comments
+/**
+ * A copy of a PDF without the comments that can be edited here (shapes, text boxes, notes, stamps,
+ * measurements made in PDF-XChange Editor, Acrobat or this viewer), with their replies and pop-ups. The
+ * drawing itself, AutoCAD SHX text and annotations of other kinds (links, form fields, text highlights) stay.
+ * Used when such a PDF is added as a drawing: the page is then drawn without them, and they are read from the
+ * original file as markups (readPdfAnnotations), so they can be changed and deleted instead of being part of
+ * the picture. Returns null when no page has any.
+ */
+export async function withoutComments(bytes: Uint8Array): Promise<{ bytes: Uint8Array; removed: number } | null> {
+  const doc = await load(bytes);
+  const ctx = doc.context;
+  const nowhere: SheetCtx = { id: '', level: '', dpi: 72, align: [1, 0, 0, 1, 0, 0], fileName: '' };
+  let removed = 0;
+  for (const pg of doc.getPages()) {
+    const arr = pg.node.Annots();
+    if (!arr || !arr.size()) continue;
+    const entries: { obj: PDFObject; dict?: PDFDict; ref?: PDFRef; spec?: Spec }[] = [];
+    for (let i = 0; i < arr.size(); i++) {
+      const raw = arr.get(i);
+      const dict = raw instanceof PDFRef ? ctx.lookupMaybe(raw, PDFDict) : raw instanceof PDFDict ? raw : undefined;
+      entries.push({ obj: raw, dict, ref: raw instanceof PDFRef ? raw : undefined });
+    }
+    const nmOfRef = new Map<string, string>();
+    for (const e of entries) if (e.ref && e.dict) nmOfRef.set(refKey(e.ref), textOf(e.dict, 'NM') || `pdfobj-${e.ref.objectNumber}`);
+    const marks = entries.filter((e) => e.dict && nameOf(e.dict, 'Subtype') !== 'Popup');
+    for (const e of marks) {
+      e.spec = specOf(ctx, e.dict!, nmOfRef);
+      if (!e.spec.nm && e.ref) e.spec.nm = `pdfobj-${e.ref.objectNumber}`;
+    }
+    const read = importSpecs(marks.map((e) => e.spec!), nowhere, geomOf(pg));
+    const gone = new Set<string>(); // refs
+    const goneNm = new Set<string>();
+    marks.forEach((e, i) => {
+      if (!read[i].markup || read[i].isShx) return;
+      goneNm.add(e.spec!.nm);
+      if (e.ref) gone.add(refKey(e.ref));
+      e.spec = undefined;
+      e.dict = undefined; // marks an entry given as a dictionary in the array itself
+    });
+    if (!goneNm.size) continue;
+    // replies and review states of those, then the pop-up windows of everything taken out
+    for (let pass = 0; pass < 4; pass++) {
+      let more = false;
+      for (const e of marks) {
+        if (!e.spec || !read[marks.indexOf(e)].isReplyOrState || !e.spec.irtNm || !goneNm.has(e.spec.irtNm)) continue;
+        goneNm.add(e.spec.nm);
+        if (e.ref) gone.add(refKey(e.ref));
+        e.spec = undefined;
+        e.dict = undefined;
+        more = true;
+      }
+      if (!more) break;
+    }
+    const keep = entries.filter((e) => {
+      if (!e.dict) return e.ref ? !gone.has(refKey(e.ref)) && !!ctx.lookupMaybe(e.ref, PDFDict) : false;
+      if (nameOf(e.dict, 'Subtype') === 'Popup') {
+        const parent = e.dict.get(PDFName.of('Parent'));
+        if (parent instanceof PDFRef && gone.has(refKey(parent))) return false;
+      }
+      return true;
+    });
+    removed += entries.length - keep.length;
+    pg.node.set(PDFName.of('Annots'), ctx.obj(keep.map((e) => e.obj)));
+  }
+  if (!removed) return null;
+  return { bytes: await doc.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false }), removed };
+}

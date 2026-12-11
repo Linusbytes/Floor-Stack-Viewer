@@ -22,6 +22,8 @@ export interface SharpWant {
    * below their resolution lose the thin lines to grey; a vector render keeps every line a crisp, dark pixel.
    */
   always?: boolean;
+  /** Made only once every sheet without this flag is sharp (a floor not on screen yet, prepared for the next level step). */
+  later?: boolean;
 }
 
 interface Job {
@@ -32,6 +34,8 @@ interface Job {
   task: { cancel(): void } | null;
   /** rendered with line weights off: strokes this many device px wide (0 = as in the PDF) */
   hair: number;
+  /** prepared ahead for a floor not on screen */
+  later?: boolean;
 }
 
 /** Options of a request (snapshots): no margin, a larger patch, thicker hairlines for the higher resolution. */
@@ -85,13 +89,18 @@ const MARGIN = 0.3;
 const MARGIN_WIDE = 0.6;
 /** Above this many device px per sheet px the tiles are being enlarged and a patch is worth making. */
 export const SHARP_FROM = 1.02;
-const PATCH_BUDGET = 220e6; // bytes of patch textures kept
+// Bytes of patch textures kept. Half on a machine whose browser reports 4 GB of memory or less; browsers report
+// 8 at most, so every larger machine keeps the full budget, as before (docs/performance-report.md, fix 5).
+const SMALL_MACHINE = typeof navigator !== 'undefined' && ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) <= 4;
+const PATCH_BUDGET = SMALL_MACHINE ? 110e6 : 220e6;
 const MAX_PATCH_PX = 14e6; // pixels in one patch
 const CONCURRENT = 2;
 
 export class SharpPass {
   /** sheets being re-rendered or waiting to be, for the status readout */
   busy = 0;
+  /** sheets being prepared ahead (floors not on screen): not part of `busy`, which says what the view still waits for */
+  aheadBusy = 0;
   /** render times of the finished patches, newest last (for the performance readout) */
   log: string[] = [];
   private gl: GLSheets;
@@ -133,11 +142,13 @@ export class SharpPass {
     const again = next.length === prev.length && next.every((w, i) => w.sheet === prev[i].sheet && !!w.always === !!prev[i].always && same(w.m, prev[i].m));
     if (!again) this.stopPrime();
     this.primeList = next;
-    const usable = list.filter((w) => {
+    const all = list.filter((w) => {
       if (!w.sheet.pdf || this.failed.has(w.sheet.id) || !(w.always || Math.hypot(w.m[0], w.m[1]) > sharpFrom())) return false;
       const reg = this.region(w.sheet, w.m, w.always);
       return !!reg && !this.gl.exactPatch(w.sheet, w.m, reg.scale);
     });
+    // what is on screen first: sheets prepared for later wait until nothing else is left to do
+    const usable = all.some((w) => !w.later) ? all.filter((w) => !w.later) : all;
     this.gl.trimPatches(new Set(list.map((w) => w.sheet.id)), PATCH_BUDGET);
     for (const job of [...this.jobs.values()]) if (!job.cancelled && !usable.some((w) => w.sheet.id === job.sheet.id && same(w.m, job.m))) this.drop(job);
     this.queue = usable.filter((w) => ![...this.jobs.values()].some((j) => !j.cancelled && j.sheet.id === w.sheet.id));
@@ -149,7 +160,7 @@ export class SharpPass {
   cancel(): void {
     this.queue = [];
     for (const job of [...this.jobs.values()]) this.drop(job);
-    this.busy = 0;
+    this.busy = this.aheadBusy = 0;
     this.stopPrime();
     this.primeList = [];
   }
@@ -168,7 +179,7 @@ export class SharpPass {
   keepOnly(wanted: (sheet: SheetInfo) => boolean): void {
     this.queue = this.queue.filter((w) => wanted(w.sheet));
     for (const job of [...this.jobs.values()]) if (!wanted(job.sheet)) this.drop(job);
-    this.busy = this.queue.length + this.jobs.size;
+    this.count();
     this.stopPrime();
   }
 
@@ -280,11 +291,13 @@ export class SharpPass {
   }
 
   private pump(): void {
-    while (this.queue.length && this.jobs.size < CONCURRENT) {
+    // sheets prepared ahead are drawn one at a time: pdf.js draws on this thread, and two at once would take
+    // twice the share of every frame from whatever the user does meanwhile
+    while (this.queue.length && this.jobs.size < (this.queue[0].later ? 1 : CONCURRENT)) {
       const w = this.queue.shift()!;
       const reg = this.region(w.sheet, w.m, w.always);
       if (!reg) continue;
-      const job: Job = { id: ++this.seq, sheet: w.sheet, m: w.m, cancelled: false, task: null, hair: thinLines() ? (this.opts.hair ?? 1) : 0 };
+      const job: Job = { id: ++this.seq, sheet: w.sheet, m: w.m, cancelled: false, task: null, hair: thinLines() ? (this.opts.hair ?? 1) : 0, later: w.later };
       this.jobs.set(job.id, job);
       const t0 = performance.now();
       this.render(job, reg)
@@ -304,13 +317,19 @@ export class SharpPass {
           this.onReady();
         });
     }
-    this.busy = this.queue.length + this.jobs.size;
-    if (!this.busy && this.primeList.length && !this.primeTimer && !this.primeJob && lineWeightsUsed()) {
+    this.count();
+    if (!this.busy && !this.aheadBusy && this.primeList.length && !this.primeTimer && !this.primeJob && lineWeightsUsed()) {
       this.primeTimer = window.setTimeout(() => {
         this.primeTimer = 0;
         this.prime();
       }, 400);
     }
+  }
+
+  private count(): void {
+    const ahead = this.queue.filter((w) => w.later).length + [...this.jobs.values()].filter((j) => j.later).length;
+    this.aheadBusy = ahead;
+    this.busy = this.queue.length + this.jobs.size - ahead;
   }
 
   private done(job: Job, reg: Region, source: TexImageSource, ms: number): void {

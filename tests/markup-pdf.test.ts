@@ -333,3 +333,54 @@ test('shade: a solid multiply polygon exports with /BM Multiply and a solid fill
   assert.equal(got.style.blend, 'multiply');
   assert.equal(got.style.fill, '#2f9e44');
 });
+test('line styles: a dash pattern and the large cloud are written to /BS /D and /BE /I, and come back', async () => {
+  const dashed = mk('rect', [[1500, 1000], [1900, 1300]], { style: { ...toolDefaults('rect'), width: 2, line: 'dashed', dash: [4, 3, 16, 3] } });
+  const cloudy = mk('polygon', [[2100, 1000], [2500, 1030], [2460, 1300], [2120, 1260]], { style: { ...toolDefaults('polygon'), line: 'cloud', cloud: 2 } });
+  const bytes = await exportAnnotatedPdf(src, sheet, [dashed, cloudy], { label });
+  const doc = await PDFDocument.load(bytes);
+  const all = annotsOf(doc);
+  const bs = all.find((x) => textKey(x, 'NM') === dashed.id)!.lookup(PDFName.of('BS')) as PDFDict;
+  assert.equal((bs.lookup(PDFName.of('S')) as PDFName).decodeText(), 'D');
+  assert.deepEqual((bs.lookup(PDFName.of('D')) as PDFArray).asArray().map((n) => (n as PDFNumber).asNumber()), [8, 6, 32, 6], 'pattern in points: line widths times the 2 pt width');
+  const be = all.find((x) => textKey(x, 'NM') === cloudy.id)!.lookup(PDFName.of('BE')) as PDFDict;
+  assert.equal((be.lookup(PDFName.of('S')) as PDFName).decodeText(), 'C');
+  assert.equal((be.lookup(PDFName.of('I')) as PDFNumber).asNumber(), 2);
+  const { annots } = await readPdfAnnotations(bytes, sheet);
+  const back = (id: string) => annots.map((a) => a.markup).find((m) => m?.id === id)!;
+  assert.equal(back(dashed.id).style.line, 'dashed');
+  assert.deepEqual(back(dashed.id).style.dash, [4, 3, 16, 3]);
+  assert.equal(back(cloudy.id).style.line, 'cloud');
+  assert.equal(back(cloudy.id).style.cloud, 2);
+});
+test('a commented PDF added as a drawing: the copy without comments keeps the drawing and its SHX text, the comments are read as markups', async () => {
+  const { withoutComments } = await import('../src/markup/pdfio.ts');
+  // as another editor leaves it: standard annotations only, none of this viewer's own keys
+  const doc = await PDFDocument.load(await exportAnnotatedPdf(src, sheet, allMarkups(), { label }));
+  for (const d of annotsOf(doc)) for (const k of ['EWC_Markup', 'EWC_Issue']) d.delete(PDFName.of(k));
+  const foreign = await doc.save({ useObjectStreams: false });
+  const before = annotsOf(await PDFDocument.load(foreign));
+  const comments = before.filter((d) => !isShx(d)).length;
+  assert.ok(comments >= MARKUP_TYPES.length, `${comments} comments written`);
+
+  const clean = await withoutComments(foreign);
+  assert.ok(clean, 'comments found');
+  assert.equal(clean.removed, comments, 'every comment, reply and state taken out');
+  const left = annotsOf(await PDFDocument.load(clean.bytes));
+  assert.equal(left.length, 2221);
+  assert.ok(left.every(isShx), 'only the drawing text is left');
+  // drawn: no red shapes, no yellow note any more (they were there before)
+  const was = await renderPng(foreign, path.join(outDir, 'commented.png'));
+  const now = await renderPng(clean.bytes, path.join(outDir, 'commented-clean.png'));
+  assert.ok(was.red > 2000 && was.yellow > 200, JSON.stringify(was));
+  const bare = await renderPng(src, path.join(outDir, 'uncommented.png'));
+  assert.deepEqual(now, bare, 'drawn exactly as the drawing without comments');
+
+  // the comments themselves, from the file as it was given
+  const { annots } = await readPdfAnnotations(foreign, sheet);
+  const got = annots.filter((a) => a.markup && !a.isShx && !a.isReplyOrState).map((a) => a.markup!);
+  assert.equal(got.length, MARKUP_TYPES.length);
+  assert.ok(got.every((m) => m.sheet === 'ACMV03_01' && m.level === 'L3'));
+  // a drawing without comments is left alone
+  assert.equal(await withoutComments(src), null);
+  assert.equal(await withoutComments(clean.bytes), null);
+});

@@ -635,7 +635,14 @@ export async function importAlignment(): Promise<void> {
 const early = new Map<string, Promise<string | null>>();
 /** Starts reading project files at once, so start-up waits for one round trip instead of one per file. */
 export function prefetchText(names: string[]): void {
-  for (const n of names) if (!early.has(n)) early.set(n, readText(n));
+  // index.html has asked for them already, before this script loaded: those answers are used
+  const pre = (window as { __early?: { base: string; files: Record<string, Promise<string | null>> } }).__early;
+  for (const n of names) {
+    if (early.has(n)) continue;
+    const got = pre && pre.base === S.base ? pre.files[n] : undefined;
+    early.set(n, got ? got.then((t) => (t != null && /^\s*<!doctype html/i.test(t) ? null : t)) : readText(n));
+  }
+  if (pre) pre.files = {};
 }
 
 export function fetchText(name: string): Promise<string | null> {

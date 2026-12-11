@@ -1,18 +1,32 @@
 // Zero-dependency static server for the built viewer.
 // Serves dist/ and maps /project/* to public/project/ so tiles are not copied.
-// Usage: node tools/serve.mjs [--port 4173] [--open]
+// Usage: node tools/serve.mjs [--port 4173] [--host 127.0.0.1] [--open]
+//   --host 0.0.0.0 lets other machines on the network open the viewer (default: this machine only).
+//   --no-project   the viewer starts empty (bring your own drawings); public/project is then only the
+//                  tutorial's sample, at /sample/*. Without it the project opens at start, as before.
+//
+// Caching (docs/performance-report.md, fixes 2 and 3). Nothing here lets a browser show a stale file:
+//   /assets/*   Vite puts a hash of the content in each name, so a name never changes meaning: kept for a year.
+//   tiles       kept for a day, as before.
+//   the rest    (index.html, project files, sheet PDFs, text index) "no-cache": the browser may keep its copy
+//               but must ask each time; an unchanged file is answered with 304 and no body.
+// Text files (JS, CSS, JSON, HTML, CSV, SVG) are sent gzip-compressed to browsers that accept it.
 import { exec } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const project = path.join(root, 'public', 'project');
 const args = process.argv.slice(2);
-const port = Number(args[args.indexOf('--port') + 1]) || 4173;
+const arg = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const port = Number(arg('--port')) || 4173;
+const host = arg('--host') || '127.0.0.1';
+const noProject = args.includes('--no-project');
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -29,6 +43,38 @@ const TYPES = {
   '.svg': 'image/svg+xml',
   '.dzi': 'application/xml',
 };
+// worth compressing: text. Tiles, pictures and PDFs are compressed already.
+const TEXT = new Set(['.html', '.js', '.mjs', '.css', '.json', '.csv', '.svg', '.dzi']);
+const MIN_GZIP = 1024;
+
+// compressed copies, by file and version, so a file is compressed once and not on every request
+const GZ_BUDGET = 64 * 1024 * 1024;
+const gz = new Map(); // file -> { tag, buf }
+let gzBytes = 0;
+function gzipped(file, tag, done) {
+  const hit = gz.get(file);
+  if (hit && hit.tag === tag) {
+    gz.delete(file); // most recently used last
+    gz.set(file, hit);
+    done(null, hit.buf);
+    return;
+  }
+  fs.readFile(file, (err, data) => {
+    if (err) return done(err);
+    zlib.gzip(data, { level: 6 }, (e, buf) => {
+      if (e) return done(e);
+      if (hit) gzBytes -= hit.buf.length;
+      gz.set(file, { tag, buf });
+      gzBytes += buf.length;
+      for (const [k, v] of gz) {
+        if (gzBytes <= GZ_BUDGET || k === file) break;
+        gz.delete(k);
+        gzBytes -= v.buf.length;
+      }
+      done(null, buf);
+    });
+  });
+}
 
 if (!fs.existsSync(path.join(dist, 'index.html'))) {
   console.error('dist/index.html not found. Run "npm run build" first.');
@@ -44,9 +90,16 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (rel.endsWith('/')) rel += 'index.html';
-  const inProject = rel.startsWith('/project/');
+  // the project folder is also the tutorial's sample (/sample/*); with --no-project it is only that, and the
+  // viewer starts empty, as it does for someone who brings their own drawings
+  const prefix = rel.startsWith('/project/') ? '/project' : rel.startsWith('/sample/') ? '/sample' : '';
+  if (prefix === '/project' && noProject) {
+    res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+    return;
+  }
+  const inProject = prefix !== '';
   const base = inProject ? project : dist;
-  const file = path.join(base, inProject ? rel.slice('/project'.length) : rel);
+  const file = path.join(base, inProject ? rel.slice(prefix.length) : rel);
   if (!file.startsWith(base + path.sep)) {
     res.writeHead(403).end();
     return;
@@ -57,13 +110,38 @@ const server = http.createServer((req, res) => {
       res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
       return;
     }
+    const ext = path.extname(file).toLowerCase();
     const isTile = file.includes(`${path.sep}tiles${path.sep}`);
-    res.writeHead(200, {
-      'Content-Type': TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
-      'Content-Length': st.size,
-      // tiles never change for a given build; project files and the app must always be fresh
-      'Cache-Control': isTile ? 'public, max-age=86400' : 'no-store',
-    });
+    const isAsset = !inProject && rel.startsWith('/assets/');
+    // the version of the file: changes whenever the file is written again
+    const tag = `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`;
+    const headers = {
+      'Content-Type': TYPES[ext] ?? 'application/octet-stream',
+      'Cache-Control': isAsset ? 'public, max-age=31536000, immutable' : isTile ? 'public, max-age=86400' : 'no-cache',
+      ETag: tag,
+      'Last-Modified': st.mtime.toUTCString(),
+    };
+    const compress = TEXT.has(ext) && st.size >= MIN_GZIP;
+    if (compress) headers.Vary = 'Accept-Encoding';
+    // the browser has this very version: no body
+    const given = req.headers['if-none-match'];
+    if (given && given.split(',').some((t) => t.trim().replace(/^W\//, '') === tag)) {
+      res.writeHead(304, headers).end();
+      return;
+    }
+    if (compress && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+      gzipped(file, tag, (e, buf) => {
+        if (res.destroyed || res.writableEnded) return;
+        if (e) {
+          res.writeHead(500).end();
+          return;
+        }
+        res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': buf.length });
+        res.end(req.method === 'HEAD' ? undefined : buf);
+      });
+      return;
+    }
+    res.writeHead(200, { ...headers, 'Content-Length': st.size });
     if (req.method === 'HEAD') res.end();
     // pipeline closes the file when the browser disconnects or the read fails,
     // so no handle is left open (an open handle blocks rebuilding on a network share)
@@ -76,8 +154,8 @@ server.on('error', (err) => {
   process.exit(1);
 });
 
-server.listen(port, '127.0.0.1', () => {
+server.listen(port, host, () => {
   const url = `http://127.0.0.1:${port}/`;
-  console.log(`Floor Stack Viewer running at ${url}\nPress Ctrl+C to stop.`);
+  console.log(`Floor Stack Viewer running at ${url}` + (host === '127.0.0.1' ? '' : ` (listening on ${host}: other machines can open it at this machine's address)`) + '\nPress Ctrl+C to stop.');
   if (args.includes('--open')) exec(`start "" "${url}"`);
 });

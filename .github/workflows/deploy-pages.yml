@@ -40,7 +40,7 @@ jobs:
           fi
 
       - name: Build static GitHub Pages bundle
-        run: npm run build:pages
+        run: npm run build:pages:app
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

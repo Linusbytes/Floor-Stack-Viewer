@@ -2,6 +2,9 @@
 // (incl. AutoCAD SHX text kept as Square annotations), in sheet px.
 // Normally read from text/<sheetId>.json (tools/build-text.mjs); a sheet without
 // an index file is extracted in the browser with pdf.js.
+import { idb } from '../local/db.ts';
+import { localCacheKey } from '../local/localsheets.ts';
+import { pdfDocIfOpen, pdfjs, sheetPdfUrl, type PdfDoc } from '../pdfdocs.ts';
 import type { SheetInfo } from '../types.ts';
 
 export interface TextItem {
@@ -37,15 +40,6 @@ export function parseIndexFile(j: any): TextItem[] {
   return out;
 }
 
-type PdfJs = typeof import('pdfjs-dist');
-let lib: Promise<PdfJs> | null = null;
-function pdfjs(): Promise<PdfJs> {
-  lib ??= import('pdfjs-dist').then((l) => {
-    l.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
-    return l;
-  });
-  return lib;
-}
 
 const xf = (m: number[], x: number, y: number): [number, number] => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 function boxOf(vt: number[], corners: [number, number][]): [number, number, number, number] {
@@ -56,12 +50,16 @@ function boxOf(vt: number[], corners: [number, number][]): [number, number, numb
 }
 
 /** Browser fallback: the same extraction as tools/build-text.mjs. */
-async function extract(base: string, sheet: SheetInfo, dpi: number): Promise<TextItem[]> {
+async function extract(base: string, sheet: SheetInfo, dpi: number, own: Map<string, Promise<PdfDoc>>): Promise<TextItem[]> {
   if (!sheet.pdf) return [];
-  const l = await pdfjs();
-  const url = /^(?:blob|data|https?):/i.test(sheet.pdf) ? sheet.pdf : new URL(base + sheet.pdf, location.href).href;
-  const doc = await l.getDocument({ url, verbosity: 0 }).promise;
-  try {
+  // The parsed document the plan already has open, if it has; otherwise one opened for this run and shared by
+  // every page of the same file (a 16-page upload was parsed 16 times). The plan's own store of documents is
+  // not used for the rest: reading every sheet through it would throw out the ones the plan is drawing from.
+  const url = sheetPdfUrl(new URL(base, location.href).href, sheet);
+  let p = pdfDocIfOpen(url) ?? own.get(url);
+  if (!p) own.set(url, (p = pdfjs().then((l) => l.getDocument({ url, verbosity: 0 }).promise)));
+  const doc = await p;
+  {
     const page = await doc.getPage(sheet.page ?? 1);
     const vt = page.getViewport({ scale: dpi / 72 }).transform;
     const out: TextItem[] = [];
@@ -95,9 +93,23 @@ async function extract(base: string, sheet: SheetInfo, dpi: number): Promise<Tex
       out.push({ s, kind: 1, box: boxOf(vt, [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]) });
     }
     return out;
-  } finally {
-    void doc.destroy();
   }
+}
+
+// at most three sheets are read from their PDFs at once
+let running = 0;
+const waiting: (() => void)[] = [];
+function slot(): Promise<void> {
+  if (running < 3) {
+    running++;
+    return Promise.resolve();
+  }
+  return new Promise((r) => waiting.push(r));
+}
+function free(): void {
+  const next = waiting.shift();
+  if (next) next();
+  else running--;
 }
 
 /**
@@ -106,6 +118,7 @@ async function extract(base: string, sheet: SheetInfo, dpi: number): Promise<Tex
  */
 export async function loadIndex(base: string, sheets: SheetInfo[], dpi = 200, progress?: (done: number, total: number) => void): Promise<TextIndex> {
   const index: TextIndex = new Map();
+  const own = new Map<string, Promise<PdfDoc>>();
   let done = 0;
   await Promise.all(
     sheets.map(async (sh) => {
@@ -120,16 +133,27 @@ export async function loadIndex(base: string, sheets: SheetInfo[], dpi = 200, pr
         items = null;
       }
       if (!items) {
-        try {
-          items = await extract(base, sh, dpi);
-        } catch (err) {
-          console.warn(`text index: ${sh.id} could not be read`, err);
-          items = [];
+        // read from the PDF itself: a few sheets at a time (each is a whole page of text to walk through), and
+        // for a drawing added in this browser the result is kept with its tiles, so it is read once, not per session
+        const key = sh.local && idb.available ? localCacheKey(sh.id, 'text') : null;
+        if (key) items = (await idb.get<TextItem[]>('tiles', key).catch(() => undefined)) ?? null;
+        if (!items) {
+          await slot();
+          try {
+            items = await extract(base, sh, dpi, own);
+            if (key) void idb.put('tiles', key, items).catch(() => {});
+          } catch (err) {
+            console.warn(`text index: ${sh.id} could not be read`, err);
+            items = [];
+          } finally {
+            free();
+          }
         }
       }
       index.set(sh.id, items);
       progress?.(++done, sheets.length);
     }),
   );
+  for (const p of own.values()) void p.then((d) => d.destroy()).catch(() => {});
   return index;
 }

@@ -1,15 +1,19 @@
-// Adding drawings from the user's own files (PDF pages, or pictures of drawings): pick or drop them,
-// check the level / sheet set read from each file, and they are on the stack — drawn from the file in this
-// browser and aligned automatically. See localsheets.ts (pictures), project.ts (storage), align/auto.ts.
+// Adding drawings from the user's own files (PDF pages, scans, photos or pictures of drawings), at any time
+// and to a stack already being worked on: pick or drop them, check the level / sheet set read from each
+// file, choose how they are placed (found automatically, like another sheet, by two clicked points, or left
+// as they are), and they are on the stack, drawn from the file in this browser.
+// See localsheets.ts (pictures), project.ts (storage), align/auto.ts and align/raster.ts (placing).
 import * as A from '../actions.ts';
-import { autoAlign } from '../align/auto.ts';
+import { autoAlign, sayReports } from '../align/auto.ts';
 import { el } from '../markup/commentsUi.ts';
+import { asWindow } from '../markup/io.ts';
 import { pdfDoc } from '../pdfdocs.ts';
-import { S, emit, toast } from '../state.ts';
+import { S, emit, getAlign, pushAlignUndo, referenceId, saveAlignmentLocal, setAlign, sheetById, toast } from '../state.ts';
 import type { SheetInfo, SheetSet } from '../types.ts';
 import { guessLevel, guessScale, guessSet, matchKnown, setNameFor, sheetIdFor } from './guess.ts';
 import { TILE, dropPrewarm, maxLevelFor, prewarm, releaseUrl, retainUrl, warmLocal } from './localsheets.ts';
 import { addLocalSheets, storeForProject, type NewSheet } from './project.ts';
+import { bringAll, cleanCopy, countEditable, trackSheet } from './comments.ts';
 
 const ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff';
 const IMAGE = /\.(png|jpe?g|webp|bmp|gif)$/i;
@@ -21,7 +25,12 @@ const PREWARM = 6;
 export const isDrawingFile = (f: File): boolean => /\.pdf$/i.test(f.name) || IMAGE.test(f.name) || f.type === 'application/pdf' || f.type.startsWith('image/');
 
 interface Row {
+  /** the file the drawing is drawn from (a copy without its comments when `orig` is set) */
   file: File;
+  /** the file as it was given, when it carries comments that can become markups */
+  orig?: File;
+  /** comments on this page that can become markups */
+  notes: number;
   kind: 'pdf' | 'image';
   page: number;
   pages: number;
@@ -73,20 +82,37 @@ function guessRow(r: Row): void {
 async function readFiles(files: File[], onText: () => void, opened: File[]): Promise<Row[]> {
   const dpi = S.project.dpi || 200;
   const rows: Row[] = [];
-  const blank = (file: File, kind: 'pdf' | 'image'): Row => ({ file, kind, page: 1, pages: 1, width: 0, height: 0, texts: [], stem: '', level: '', set: '', scale: null, on: true, replace: false, touched: { level: false, set: false, replace: false } });
+  const blank = (file: File, kind: 'pdf' | 'image'): Row => ({ file, notes: 0, kind, page: 1, pages: 1, width: 0, height: 0, texts: [], stem: '', level: '', set: '', scale: null, on: true, replace: false, touched: { level: false, set: false, replace: false } });
   await Promise.all(
     files.map(async (file) => {
       try {
         if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
           // the one parsed copy of this file: the same one draws it afterwards (no second parse)
-          const doc = await pdfDoc(retainUrl(file));
+          let doc = await pdfDoc(retainUrl(file));
           opened.push(file);
           const n = Math.min(doc.numPages, MAX_PAGES);
+          // comments saved in the file (PDF-XChange, Acrobat, this viewer): the drawing is drawn from a copy
+          // without them, and they become markups, so they are not baked into its picture (comments.ts)
+          const notes: number[] = [];
+          for (let p = 1; p <= n; p++) notes.push(countEditable(await (await doc.getPage(p)).getAnnotations().catch(() => [])));
+          let use = file;
+          if (notes.some(Boolean)) {
+            const clean = await cleanCopy(file);
+            if (clean) {
+              use = clean;
+              doc = await pdfDoc(retainUrl(clean));
+              opened.push(clean);
+            }
+          }
           const mine: Row[] = [];
           for (let p = 1; p <= n; p++) {
             const page = await doc.getPage(p);
             const vp = page.getViewport({ scale: dpi / 72 });
-            const r = blank(file, 'pdf');
+            const r = blank(use, 'pdf');
+            if (use !== file) {
+              r.orig = file;
+              r.notes = notes[p - 1];
+            }
             r.page = p;
             r.pages = doc.numPages;
             r.width = Math.round(vp.width);
@@ -133,11 +159,46 @@ function existingAt(level: string, set: string): SheetInfo | undefined {
   return S.project.sheets.find((s) => s.level === level && s.set === set);
 }
 
-interface Choice {
+/**
+ * How new drawings are put in place:
+ *  auto    found from the drawing itself (linework; scans and photos by picture)
+ *  copy    the same scale, rotation and offset as a sheet already in place (a revision, a sheet of the same series)
+ *  points  the user clicks two points on the new sheet and on the one underneath
+ *  none    left as it is, paper on paper
+ */
+export type Place = 'auto' | 'copy' | 'points' | 'none';
+/** '' = the usual choice; '@level' = the placed sheet of the new drawing's own level; else a sheet id */
+export interface Placing {
+  place: Place;
+  target: string;
+}
+
+interface Choice extends Placing {
+  /** comments found in the PDFs become markups (else they stay part of the picture) */
+  comments: boolean;
   rows: Row[];
   /** null = the open project */
   stack: string | null;
-  align: boolean;
+}
+
+const PLACE_KEY = 'fsv.addPlace';
+function lastPlacing(): Placing {
+  try {
+    const v = JSON.parse(localStorage.getItem(PLACE_KEY) ?? 'null') as Placing | null;
+    if (v && ['auto', 'copy', 'points', 'none'].includes(v.place)) return { place: v.place, target: '' }; // the method is remembered, the sheet is not (it belongs to one stack)
+  } catch {
+    /* default */
+  }
+  return { place: 'auto', target: '' };
+}
+
+/** Sheets that are in place: the reference, and every sheet aligned automatically or by hand. */
+function placedSheets(): SheetInfo[] {
+  const ref = referenceId();
+  return S.project.sheets.filter((s) => {
+    const al = S.alignment.sheets[s.id];
+    return s.id === ref || (!!al && (!!al.auto || al.scale !== 1 || al.rotation !== 0 || al.tx !== 0 || al.ty !== 0 || !!al.points?.some(Boolean)));
+  });
 }
 
 function dialog(rows: Row[], standalone: boolean, asComments: (() => void) | null): { done: Promise<Choice | null>; refresh: () => void } {
@@ -152,14 +213,64 @@ function dialog(rows: Row[], standalone: boolean, asComments: (() => void) | nul
     el('option', { value: 'new' }, 'Start a new stack…'));
   if (standalone) dest.value = 'new';
   stackName.hidden = dest.value !== 'new';
-  const alignBox = el('input', { type: 'checkbox', checked: true });
+  // how the new drawings are placed, and against / like which sheet
+  const last = lastPlacing();
+  const placeSel = el('select', { class: 'up-in', title: 'How the new drawings are put in place on the stack' },
+    el('option', { value: 'auto' }, 'Place automatically'),
+    el('option', { value: 'copy' }, 'Place like another sheet'),
+    el('option', { value: 'points' }, 'Place by two points'),
+    el('option', { value: 'none' }, 'Leave as it is')) as HTMLSelectElement;
+  placeSel.value = last.place;
+  const targetSel = el('select', { class: 'up-in' }) as HTMLSelectElement;
+  const placeHint = el('div', { class: 'dim up-hint' });
+  const HINTS: Record<Place, string> = {
+    auto: 'Scale, turn and position are found from the drawing: from its linework, or from the picture for scans and photos (any resolution, askew, upside down).',
+    copy: 'Each new drawing takes the scale, rotation and offset of the chosen sheet: for a revision, or a sheet of a series that sits the same way on its paper.',
+    points: 'After adding, click the same two points on the new drawing and on the sheet underneath.',
+    none: 'Nothing is moved: paper on paper. Align later with A.',
+  };
+  const syncPlace = () => {
+    const standaloneNow = dest.value === 'new';
+    const place = placeSel.value as Place;
+    // a new stack has no sheets yet to place against
+    for (const o of [...placeSel.options]) o.hidden = standaloneNow && (o.value === 'copy' || o.value === 'points');
+    if (standaloneNow && (place === 'copy' || place === 'points')) placeSel.value = 'auto';
+    const p = placeSel.value as Place;
+    const keep = targetSel.value;
+    const ref = referenceId();
+    const sheets = standaloneNow ? [] : placedSheets();
+    const label = (s: SheetInfo) => `${s.level} · ${s.id}` + (s.id === ref ? ' (reference)' : '');
+    const first = p === 'copy'
+      ? [el('option', { value: '@level' }, 'the sheet of its own level')]
+      : [el('option', { value: '' }, p === 'points' ? `under it: the reference` : 'against: best match')];
+    targetSel.replaceChildren(...first, ...sheets.map((s) => el('option', { value: s.id }, (p === 'copy' ? 'like ' : p === 'points' ? 'under it: ' : 'against ') + label(s))));
+    if ([...targetSel.options].some((o) => o.value === keep)) targetSel.value = keep;
+    targetSel.hidden = p === 'none' || standaloneNow;
+    targetSel.title = p === 'copy' ? 'The sheet whose placement the new drawings take' : p === 'points' ? 'The sheet shown underneath while you click the points' : 'The sheet the new drawings are matched to. Best match: the reference sheet, and for scans a placed sheet of the same level first.';
+    placeHint.textContent = HINTS[p];
+  };
+  placeSel.onchange = syncPlace;
+  const noteCount = rows.reduce((n, r) => n + r.notes, 0);
+  const notesBox = el('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
+  const notesLine = noteCount
+    ? el('label', { class: 'check up-notes', title: 'Ticked: the comments and shapes saved in the PDF are taken out of the drawing and become markups: they can be selected, changed and deleted, and are written back when you export. Unticked: they stay part of the picture of the drawing.' },
+        notesBox, `Comments and shapes in the PDF (${noteCount}) become markups you can edit and delete`)
+    : null;
   const go = el('button', { class: 'pb on' }, 'Add');
   let over = false;
   const finish = (ok: boolean) => {
     if (over) return;
     over = true;
     box.remove();
-    resolve(ok ? { rows: rows.filter(valid), stack: dest.value === 'new' ? stackName.value.trim() || 'My drawings' : null, align: alignBox.checked } : null);
+    const placing: Placing = { place: placeSel.value as Place, target: targetSel.hidden ? '' : targetSel.value };
+    if (ok) {
+      try {
+        localStorage.setItem(PLACE_KEY, JSON.stringify(placing));
+      } catch {
+        /* not kept */
+      }
+    }
+    resolve(ok ? { rows: rows.filter(valid), stack: dest.value === 'new' ? stackName.value.trim() || 'My drawings' : null, comments: !!noteCount && notesBox.checked, ...placing } : null);
   };
   const valid = (r: Row) => r.on && !!r.level.trim() && !!r.set;
 
@@ -205,7 +316,7 @@ function dialog(rows: Row[], standalone: boolean, asComments: (() => void) | nul
               el('input', { type: 'checkbox', checked: r.replace, onchange: (e: Event) => { r.replace = (e.target as HTMLInputElement).checked; r.touched.replace = true; } }), `replaces ${here.id}`)
           : el('span', { class: 'dim' }, r.scale ? `1:${r.scale}` : '');
         return el('div', { class: 'up-row' + (r.on ? '' : ' off') }, on,
-          el('span', { class: 'up-name', title: r.file.name }, r.file.name.replace(/\.[a-z0-9]{2,4}$/i, ''), r.pages > 1 ? el('span', { class: 'dim' }, ` p${r.page}`) : null),
+          el('span', { class: 'up-name', title: r.file.name + (r.pages > 1 ? ` · page ${r.page} of ${r.pages}` : '') + (r.notes ? ` · ${r.notes} comment${r.notes > 1 ? 's' : ''}` : '') }, r.file.name.replace(/\.[a-z0-9]{2,4}$/i, ''), r.pages > 1 ? el('span', { class: 'dim' }, ` p${r.page}`) : null),
           level, set, rep);
       }),
     );
@@ -220,6 +331,7 @@ function dialog(rows: Row[], standalone: boolean, asComments: (() => void) | nul
   dest.onchange = () => {
     stackName.hidden = dest.value !== 'new';
     for (const r of rows) if (!r.touched.set) guessRow(r);
+    syncPlace();
     refresh();
   };
   stackName.oninput = sync;
@@ -228,8 +340,10 @@ function dialog(rows: Row[], standalone: boolean, asComments: (() => void) | nul
     el('div', null, el('b', null, 'Add drawings'), el('div', { class: 'dim' }, 'Check the level of each drawing. They stay in this browser.')),
     levelsList, body,
     el('div', { class: 'up-opts' },
-      standalone ? stackName : el('span', { class: 'up-dest' }, dest, stackName),
-      el('label', { class: 'check', title: 'Find where each drawing sits on the reference sheet from its linework' }, alignBox, 'Auto-align')),
+      standalone ? stackName : el('span', { class: 'up-dest' }, dest, stackName)),
+    el('div', { class: 'up-opts' }, el('span', { class: 'up-dest' }, placeSel, targetSel)),
+    placeHint,
+    notesLine ?? '',
     el('div', { class: 'buttons' },
       asComments ? el('button', { class: 'pb', title: 'These PDFs carry comments for sheets already in the project', onclick: () => { finish(false); asComments(); } }, 'Import as comments instead') : null,
       go, el('button', { class: 'pb', onclick: () => finish(false) }, 'Cancel')),
@@ -240,6 +354,8 @@ function dialog(rows: Row[], standalone: boolean, asComments: (() => void) | nul
     if (e.key === 'Enter' && !go.disabled && (e.target as HTMLElement).tagName !== 'BUTTON') finish(true);
   });
   document.getElementById('stage')!.append(box);
+  asWindow(box, 'add');
+  syncPlace();
   refresh();
   go.focus();
   return { done, refresh };
@@ -290,7 +406,9 @@ function build(choice: Choice): NewSheet[] {
       tileSize: TILE, overlap: 1, format: 'local', maxLevel: maxLevelFor(r.width, r.height), tiles: `local/${id}`,
       page: r.page, local: r.kind, ...(r.scale ? { drawingScale: r.scale } : {}),
     };
-    out.push({ sheet, blob: r.file, kind: r.kind, fileKey: `${r.file.name}|${r.file.size}|${r.file.lastModified}`, fileName: r.file.name, set });
+    // comments left in the picture: the file as it was given is the drawing
+    const file = r.orig && !choice.comments ? r.orig : r.file;
+    out.push({ sheet, blob: file, kind: r.kind, fileKey: `${file.name}|${file.size}|${file.lastModified}`, fileName: file.name, set, ...(r.orig && choice.comments && r.notes ? { comments: r.orig } : {}) });
   }
   return out;
 }
@@ -325,13 +443,16 @@ export async function addDrawings(given?: File[], opts: { standalone?: boolean; 
       const u = new URL(location.href);
       u.search = '';
       u.searchParams.set('local', choice.stack);
-      if (choice.align) u.searchParams.set('autoalign', '1');
+      if (choice.place === 'auto') u.searchParams.set('autoalign', '1');
       u.hash = '';
       location.href = u.href;
       return;
     }
     const had = new Set(S.project.sheets.map((s) => s.id));
     const sheets = addLocalSheets(list);
+    for (const s of sheets) trackSheet(s.id); // their markups stay on them when they are placed
+    const notes = list.flatMap((n, i) => (n.comments && sheets[i] ? [{ sheet: sheets[i], from: n.comments, fileName: n.fileName }] : []));
+    if (notes.length) void bringAll(notes);
     // what is on screen asks for its picture first (next frame); then the rest, one at a time
     // (now, not later: this is also what claims the pictures prepared while the dialog was open)
     const shown = (s: SheetInfo) => Math.abs(S.levels.indexOf(s.level) - S.focus);
@@ -340,8 +461,8 @@ export async function addDrawings(given?: File[], opts: { standalone?: boolean; 
     if (S.mode === 'align') A.pickAlignSheet();
     emit('render', 'rail', 'panels');
     const n = sheets.length;
-    toast(`Added ${n} drawing${n > 1 ? 's' : ''}` + (choice.align ? ' · aligning…' : ''));
-    if (choice.align) void alignAdded(sheets, had);
+    toast(`Added ${n} drawing${n > 1 ? 's' : ''}` + (choice.place === 'auto' ? ' · placing…' : ''));
+    void placeAdded(sheets, had, choice);
   } finally {
     open = false;
     for (const f of opened) {
@@ -351,12 +472,56 @@ export async function addDrawings(given?: File[], opts: { standalone?: boolean; 
   }
 }
 
+/** Opens the alignment window on a sheet, over the sheet it is to be compared with. */
+function alignByHand(sheet: SheetInfo, under: string | null): void {
+  A.setFocus(S.levels.indexOf(sheet.level), false);
+  if (S.mode !== 'align') A.setMode('align');
+  S.alignSheet = sheet.id;
+  A.pickAlignSheet();
+  A.setAlignCompare(under && under !== sheet.id ? under : null);
+  emit('render', 'align', 'rail', 'panels');
+}
+
+/** Puts the drawings just added in place, the way chosen in the dialog; says what is left for the user. */
+export async function placeAdded(sheets: SheetInfo[], had: Set<string>, how: Placing): Promise<void> {
+  const fresh = sheets.filter((s) => !had.has(s.id)); // a replaced sheet keeps the placement it had
+  if (how.place === 'none' || !sheets.length) return;
+  if (how.place === 'copy') {
+    if (!fresh.length) return;
+    const ref = referenceId();
+    pushAlignUndo();
+    const from = new Set<string>();
+    for (const s of fresh) {
+      const src = how.target && how.target !== '@level' ? sheetById(how.target) : placedSheets().find((x) => x.level === s.level && x.id !== s.id && !fresh.includes(x));
+      if (!src || s.id === ref) continue;
+      const { scale, rotation, tx, ty } = getAlign(src.id);
+      setAlign(s.id, { scale, rotation, tx, ty });
+      from.add(src.id);
+    }
+    S.alignDirty = true;
+    saveAlignmentLocal();
+    emit('render', 'align', 'status', 'panels');
+    toast(from.size ? `Placed like ${[...from].join(', ')} · adjust with A if needed` : 'No placed sheet to copy from: align with A');
+    return;
+  }
+  if (how.place === 'points') {
+    const s = fresh[0] ?? sheets[0];
+    alignByHand(s, how.target || null);
+    toast(`Click the same point on ${s.id} and on the sheet underneath, then a second one` + (fresh.length > 1 ? ` · ${fresh.length - 1} more to do after it` : ''));
+    return;
+  }
+  const reports = await autoAlign(sheets.map((s) => s.id), false, how.target ? { against: how.target } : {});
+  // a replaced sheet that did not match keeps the alignment it had: nothing to report
+  const mine = reports.filter((r) => r.ok || !had.has(r.id));
+  if (!mine.length) return;
+  toast(sayReports(mine));
+  // what could not be placed, or should be looked over, is opened for the user: one drag or two clicks away
+  const open = mine.find((r) => !r.ok) ?? mine.find((r) => r.check);
+  const sh = open ? sheetById(open.id) : undefined;
+  if (sh) alignByHand(sh, open!.against ?? (how.target || null));
+}
+
 /** Auto-aligns what was just added and says what is left to do by hand. */
 export async function alignAdded(sheets: SheetInfo[], had: Set<string> = new Set()): Promise<void> {
-  const reports = await autoAlign(sheets.map((s) => s.id), false);
-  // a replaced sheet that did not match keeps the alignment it had: nothing to report
-  const bad = reports.filter((r) => !r.ok && !had.has(r.id));
-  const ok = reports.filter((r) => r.ok).length;
-  if (!reports.length) return;
-  toast(bad.length ? `Aligned ${ok} of ${ok + bad.length} automatically · align by hand (A): ${bad.map((r) => r.id).join(', ')}` : `${ok} drawing${ok === 1 ? '' : 's'} aligned automatically`);
+  await placeAdded(sheets, had, { place: 'auto', target: '' });
 }

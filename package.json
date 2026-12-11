@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "build:pages": "npm run build && node tools/build-pages.mjs",
+    "build:pages:app": "npm run build && node tools/build-pages.mjs --sample",
     "preview": "vite preview",
     "tiles": "node tools/build-tiles.mjs",
     "align": "node tools/auto-align.mjs",

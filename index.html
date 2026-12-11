@@ -5,6 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
     <title>Floor Stack Viewer</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 5l7-3 7 3-7 3z' fill='%234dabf7'/%3E%3Cpath d='M1 8l7 3 7-3M1 11l7 3 7-3' fill='none' stroke='%234dabf7'/%3E%3C/svg%3E" />
+    <script>
+      // The project's small files are asked for now, while the app's own script is still loading (actions.ts picks them up).
+      (function () {
+        var q = new URLSearchParams(location.search);
+        if (q.get('local')) return;
+        var b = q.get('project') || './project/';
+        if (b.slice(-1) !== '/') b += '/';
+        var files = {};
+        ['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json'].forEach(function (n) {
+          files[n] = fetch(b + n, { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : null; }).catch(function () { return null; });
+        });
+        window.__early = { base: b, files: files };
+      })();
+    </script>
   </head>
   <body>
     <div id="app">

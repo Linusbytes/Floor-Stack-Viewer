@@ -103,7 +103,6 @@ function renderBadge(): void {
     const step = badge.querySelector('#where-step');
     if (step) step.textContent = up ? '▲ up' : '▼ down';
     badge.classList.remove('flash', 'up', 'down');
-    void badge.offsetWidth; // restart the animation
     badge.classList.add('flash', up ? 'up' : 'down');
     clearTimeout(flashTimer);
     flashTimer = window.setTimeout(() => {

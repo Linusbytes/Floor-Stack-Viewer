@@ -25,6 +25,11 @@ export interface SheetStyle {
   filter: 0 | 1 | 2;
   /** 0..1: how far the (filtered) linework is lightened towards white before tinting — a halftone underlay */
   halftone: number;
+  /**
+   * The sheet's ink covers what is under it instead of darkening it (a layer lying on another layer of the
+   * same floor): where both have a line, this one shows. Paper stays see-through. Only without a tint.
+   */
+  over?: boolean;
 }
 
 /** Restricts a draw to part of the canvas (device px, origin top-left). */
@@ -63,6 +68,8 @@ interface Tile {
   h: number;
   used: number;
   key: string;
+  /** the preload pass that fetched it ahead (0: asked for by a frame) */
+  ahead: number;
 }
 
 /** Frames a tile may stay unwanted while still downloading before its request is dropped (fast pans). */
@@ -100,6 +107,7 @@ uniform float uTintAmt;
 uniform float uFilter;
 uniform float uHalf;
 uniform float uSolid;     // 1: plain white (used to blank a region)
+uniform float uOver;      // 1: ink covers what is under it (premultiplied output), 0: multiplied onto it
 uniform vec4 uClip;       // mode, x, y, r   (device px, origin top-left)
 uniform vec2 uView;
 uniform vec4 uHole;       // x0, y0, x1, y1 sheet px: left out (a sharp patch covers it); x1 <= x0 = none
@@ -115,6 +123,12 @@ void main() {
   }
   if (uSolid > 0.5) { gl_FragColor = vec4(1.0); return; }
   vec3 c = texture2D(uTex, vUv).rgb;
+  if (uOver > 0.5) {
+    // how much ink there is: none on white paper, full on any saturated or black line
+    float lo = min(c.r, min(c.g, c.b));
+    gl_FragColor = vec4((c - lo) * uAlpha, (1.0 - lo) * uAlpha);
+    return;
+  }
   vec3 g = c;
   if (uFilter > 1.5) g = vec3(clamp(2.0 * (c.r + c.g + c.b) - 4.6, 0.0, 1.0));
   else if (uFilter > 0.5) g = min(vec3(1.0), c * 1.22);
@@ -246,7 +260,7 @@ export class GLSheets {
       return;
     }
     gl.useProgram(this.prog);
-    for (const name of ['uRect', 'uUv', 'uM0', 'uM1', 'uView', 'uTex', 'uTint', 'uAlpha', 'uTintAmt', 'uFilter', 'uHalf', 'uSolid', 'uClip', 'uHole']) {
+    for (const name of ['uRect', 'uUv', 'uM0', 'uM1', 'uView', 'uTex', 'uTint', 'uAlpha', 'uTintAmt', 'uFilter', 'uHalf', 'uSolid', 'uOver', 'uClip', 'uHole']) {
       this.u[name] = gl.getUniformLocation(this.prog, name);
     }
     const buf = gl.createBuffer();
@@ -291,13 +305,14 @@ export class GLSheets {
     if (t) {
       t.used = this.frame;
       if (pin) t.pinned = true;
+      if (ahead) t.ahead = this.aheadGen;
       return t;
     }
     if (!fetch) return null;
     if (sheet.local) {
       // an uploaded drawing: the tile is made from the file (local/localsheets.ts), not downloaded
       this.localSheets.set(sheet.id, sheet);
-      const lt: Tile = { tex: null, abort: null, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
+      const lt: Tile = { tex: null, abort: null, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key, ahead: ahead ? this.aheadGen : 0 };
       this.tiles.set(key, lt);
       this.pending++;
       localTile(sheet, level, c, r)
@@ -324,7 +339,7 @@ export class GLSheets {
     // bitmap is ready for the GPU. (An <img> handed to texImage2D was converted on this thread at upload time,
     // about 6 ms a tile in a profile of zooming; createImageBitmap(img) only moved that cost.)
     const abort = new AbortController();
-    t = { tex: null, abort, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key };
+    t = { tex: null, abort, bmp: null, state: 0, pinned: pin, w: 0, h: 0, used: this.frame, key, ahead: ahead ? this.aheadGen : 0 };
     this.tiles.set(key, t);
     const entry = t;
     this.pending++;
@@ -358,6 +373,9 @@ export class GLSheets {
   /** Cancels downloads of tiles nobody has asked for in a while (the view moved on), so new ones are not queued behind them. */
   private dropStale(): void {
     for (const t of [...this.tiles.values()]) {
+      // fetched ahead by the latest preload pass: still wanted, though no frame has drawn it yet. (Before, these
+      // were cancelled after 45 frames of anything, a hover or an animation, and the look-ahead came to nothing.)
+      if (t.ahead === this.aheadGen) continue;
       if (t.state !== 0 || t.pinned || !t.abort || this.frame - t.used < STALE_FRAMES) continue;
       const abort = t.abort;
       t.abort = null;
@@ -528,8 +546,31 @@ export class GLSheets {
     }
   }
 
-  preload(sheet: SheetInfo, m: Mat, pinBase = true): void {
+  /** counts the preload passes: tiles asked ahead by the latest one are not cancelled as stale */
+  private aheadGen = 1;
+  /** A new preload pass begins (the view settled somewhere else): what only the pass before wanted may be dropped. */
+  preloadBegin(): void {
+    this.aheadGen++;
+  }
+
+  /**
+   * Fetches what a sheet will need next. `zoomToo` (the focus floor): also the next finer tiles around the
+   * middle of the view and the next coarser ones, so a zoom step has its tiles before the first frame.
+   */
+  preload(sheet: SheetInfo, m: Mat, pinBase = true, zoomToo = false): void {
     if (!this.ok) return;
+    if (zoomToo) {
+      const v = this.visible(sheet, m);
+      if (v) {
+        const lv0 = levelFor(sheet, Math.hypot(m[0], m[1]));
+        const b = baseLevel(sheet);
+        if (lv0 + 1 <= sheet.maxLevel) {
+          const cx = (v[0] + v[2]) / 2, cy = (v[1] + v[3]) / 2, hw = (v[2] - v[0]) / 4, hh = (v[3] - v[1]) / 4;
+          this.eachCell(sheet, lv0 + 1, cx - hw, cy - hh, cx + hw, cy + hh, (c, r) => void this.tile(sheet, lv0 + 1, c, r, true, false, true));
+        }
+        if (lv0 - 1 > b) this.eachCell(sheet, lv0 - 1, ...v, (c, r) => void this.tile(sheet, lv0 - 1, c, r, true, false, true));
+      }
+    }
     const base = baseLevel(sheet);
     if (pinBase) this.eachCell(sheet, base, 0, 0, sheet.width, sheet.height, (c, r) => void this.tile(sheet, base, c, r, true, true, true));
     const vis = this.visible(sheet, m);
@@ -775,7 +816,10 @@ export class GLSheets {
     if (!vis) return true;
     const gl = this.gl!;
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.DST_COLOR, gl.ZERO);
+    const over = !!style.over && !style.tint;
+    if (over) gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    else gl.blendFunc(gl.DST_COLOR, gl.ZERO);
+    gl.uniform1f(this.u.uOver, over ? 1 : 0);
     this.setClip(clip);
     const ta = style.tint ? Math.max(0, Math.min(1, style.tintAmt)) : 0;
     const [tr, tg, tb] = style.tint ? rgb(style.tint) : [0, 0, 0];

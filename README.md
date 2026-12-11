@@ -24,14 +24,28 @@ The window is laid out like a desktop PDF editor, so nothing needs learning twic
   measuring tools, import / export, flatten) and *Review* (step through comments, issue register).
   *Format* and *Arrange* appear while a markup tool is armed or a markup is selected. Ctrl+F1 or a
   double-click on a tab collapses the ribbon; a collapsed ribbon opens over the plan and closes
-  again, so the plan never moves. Every button's tooltip names its key.
+  again, so the plan never moves; its Pin button keeps it open. Every button's tooltip names its key.
 - **Sheet tabs** above the plan choose which sheet sets are drawn (ACMV `_01` (AC), ACMV `_02`
   (MV), Architectural); several can be on together; "+" adds drawings.
 - **Level rail** on the left, **plan** in the middle with the floor badge and the locator.
+- **Layers** (top of the Layers pane): one sheet set is one layer, ideally one system. The list is
+  the stack of layers of the floor in focus, top first. Drag a row or use the arrows to say which
+  layer lies on top, tick to show it, slide for its opacity (double-click: 100 %). The order is
+  common to all floors unless *Own order for this floor* is ticked. A layer covers the layers
+  under it where it has linework; the bottom layer is drawn as before.
 - **Right pane**: Layers (levels, services, risers, bookmarks), Comments, Issues, Find and
   Properties, chosen by the tabs at its top. Drag its left edge to resize (each view keeps its
   own width, double-click for the default), "×" closes it.
-- **Status bar**: sheet size (mm), cursor X / Y on the sheet (mm from its top left), level picker, sheet scale, zoom. Hints show only while a tool needs them.
+- **Status bar**: sheet size (mm), or the size and position of the selected markups; cursor X / Y on the sheet (mm from its top left), level picker, sheet scale, zoom. Hints show only while a tool needs them.
+- **Format tab**: shape styles (a row of presets, more under its arrow), Fill and Stroke colour
+  (40 standard colours, recent, custom, and *More Colors…* with HSV, RGB, Gray, HSL and Lab
+  sliders, hex and a screen picker; the markup shows the colour while you choose, and the window
+  turns see-through when the pointer leaves it), Width (0 to 12 pt), Border (solid, six dash
+  patterns, two cloud sizes; all written to the PDF), opacity, blend, *Style Tools* (copy style,
+  apply copied style / appearance / text style, make and apply default properties), Presets and
+  Format Painter.
+- **Measuring read-out**: while Distance, Perimeter or Area is armed, a see-through panel at the
+  bottom right shows distance, perimeter, area, angle, ΔX, ΔY and the scale. Clicks pass through it.
 
 A light theme is the default; *View › Dark Theme* switches. Icons are from
 [Lucide](https://lucide.dev) (ISC licence) plus the app's own drawings.
@@ -122,7 +136,11 @@ Architectural.
 - **HiDPI screens** are drawn at the screen's real pixel density (so the sharp pass starts earlier there).
 - **Memory is capped.** Tile textures are evicted least-recently-used once there are clearly more than
   the current view needs (off-screen and off-level tiles go first); sharp patches are held to about
-  220 MB; at most six parsed PDFs are kept.
+  220 MB; 8 to 16 parsed PDFs are kept, depending on how many sheets are in view.
+- **Many markups.** Markups that are not being edited are drawn once into a picture that each frame
+  lays over the plan, so panning and zooming cost the same with 50 shades or 5000. They are saved
+  to the browser one at a time (IndexedDB), and the comment list builds only the rows in view.
+  `tools/bench-markups.mjs` measures this (see its first lines).
 - The PDFs are copied into `public/project/pdf/` by `build-tiles.bat` for this. Without WebGL the
   viewer falls back to the earlier 2D-canvas renderer (no sharp pass, lens or swipe).
 
@@ -176,6 +194,45 @@ and cyan; coinciding linework turns dark) for a visual check.
 
 On this project the building sits in a different place on almost every sheet (L3 is 123 px above L4,
 L7 139 px, the whole MV set 54 px), which is why unaligned sheets did not stack.
+
+### Drawings added in the browser, scans included
+
+*Add drawings* (title bar, "+" on the sheet tabs, or drop files on the plan) takes PDFs and
+pictures at any time, onto a stack that is already open. The dialog asks how each batch is placed
+(the choice is remembered):
+
+- **Place automatically**: against the best match, the sheet of the drawing's own level, or a
+  sheet you name.
+- **Place like another sheet**: takes that sheet's alignment as it is.
+- **Place by two points**: opens alignment mode on the new sheet.
+- **Leave as it is**.
+
+**Comments inside an added PDF.** Shapes, text and measurements saved in the PDF by PDF-XChange
+Editor, Acrobat or this viewer are not left in the picture of the drawing: the drawing is drawn from
+a copy of the file without them, and they become markups on that sheet, which can be selected,
+changed, deleted and exported again. The dialog says how many were found; untick the line to leave
+them in the picture instead. AutoCAD SHX text, links, form fields and text highlights stay in the
+drawing. Markups on an added drawing move with it when it is aligned. (Exporting never flattens
+unless *Flatten* is chosen.)
+
+The Add, Import and Export windows can be resized at their bottom right corner (the width is
+remembered) and show each file name in full, wrapped if needed; hovering shows it too.
+
+Automatic placing tries the linework first (vector PDFs). A scan, a photo or a PDF whose linework
+does not match is placed **by picture** (`src/align/raster.ts`): the ink is separated from the
+paper (shading, grey paper and white-on-black are handled), the skew is measured to about 0.01°,
+scale and quarter turns are searched, and the result is refined from many small areas of the plan
+that must agree with each other. The alignment window then says one of:
+
+- *auto, by picture, N areas agree, ± x px*: placed.
+- *auto, by picture: look it over*: a placement was found but a second one fits almost as well
+  (typically the paper frame and title block rather than the building). The alignment window opens
+  on that sheet.
+- not aligned: nothing reliable was found; use two points.
+
+It fits position, rotation and one scale. A photo taken at an angle (perspective) is not
+corrected. It takes about 2 to 12 s per sheet. *Snap* in the alignment window refines a scan the
+same way from where it lies.
 
 ### Manual alignment (`A`)
 
@@ -245,6 +302,41 @@ subpath (`https://<user>.github.io/<repo>/`).
    each viewer's own browser `localStorage`; to publish edits for everyone, export the file
    (**Export CSV**, **Export notes.json**, **Save alignment.json**), replace it in `public/project/`,
    and push.
+
+## Tutorial, and the viewer without a built-in project
+
+The cap icon at the top right opens the **tutorial**: the same viewer on a sample building, with a
+small card that walks through ten steps (floors, ghost floors, zoom, sheet sets, layers, compare,
+markups, find, adding drawings). It notices when a step has been done.
+
+- It is a mode, not a copy: the address gets `?tutorial=1`, and leaving it is a normal navigation.
+- The sample is opened under its own project name. Everything the viewer stores is keyed by
+  project name, so nothing done in the tutorial touches the user's settings, markups or drawings.
+- Its code (`src/tutorial/tutorial.ts`, `tutorial.css`, about 10 KB) is a separate file that is
+  downloaded only in tutorial mode. Normal use carries `src/tutorial/entry.ts` only (a few lines).
+- It has no timer and no frame loop, and its card and ring are overlays: the plan keeps its size
+  and nothing is drawn while idle. `node perf/tutorial-check.mjs <url> [<url of an empty app>]`
+  checks all of this and compares the timings with normal use.
+
+**Shipping the viewer for anyone's drawings.** With no project folder the viewer starts on a drop
+target ("Drop PDF drawings here"), with a link to the tutorial when the sample is on the server.
+The sample is looked for at `./sample/`, then at `./project/`.
+
+- Static host: `npm run build:pages:app` publishes `public/project/` as `dist/sample/` (the default
+  `npm run build:pages` publishes it as `dist/project/`, which opens at start, as before).
+- Locally: `node tools/serve.mjs --no-project`.
+
+The GitHub Pages workflow still runs `build:pages`; change it to `build:pages:app` when the hosted
+viewer should start empty.
+
+### The built-in server (`tools/serve.mjs`, what `start.bat` runs)
+
+- It listens on this machine only. To let colleagues on the same network open the viewer, run
+  `node tools/serve.mjs --host 0.0.0.0` and give them `http://<this machine's address>:4173/`.
+- Browsers never show a stale file: the app's hashed files are kept for a year (a new build has new
+  names), tiles for a day, and everything else (page, project files, sheet PDFs, text index) is
+  asked for each time and answered with "not modified" when it has not changed. Text files are
+  sent compressed. `tests/serve.test.ts` checks this.
 
 ### Any other static server
 

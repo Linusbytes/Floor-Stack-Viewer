@@ -57,19 +57,29 @@ export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Pro
     bySheet.get(m.sheet)!.push(m);
   }
   if (!bySheet.size) return toast('No markups to export');
+  void lib().catch(() => {}); // the PDF writer loads while the sheets are being chosen
   // which sheets: the user picks (the floor in view is ticked); the rest are left out of this export
   const chosen = await chooseExportSheets(kind, bySheet);
   if (!chosen) return;
   for (const id of [...bySheet.keys()]) if (!chosen.includes(id)) bySheet.delete(id);
   if (!bySheet.size) return;
   toast(`Exporting ${bySheet.size} sheet${bySheet.size > 1 ? 's' : ''}…`);
+  // the sheet files download together (the browser limits how many at once) while each is written in turn
+  const loading = new Map<string, Promise<Uint8Array>>();
+  for (const id of bySheet.keys()) {
+    const sh = sheetById(id);
+    if (!sh?.pdf) continue;
+    const p = sheetBytes(sh);
+    p.catch(() => {}); // reported where it is awaited
+    loading.set(id, p);
+  }
   const [pdfio, xfdf] = await lib();
   const files: { name: string; data: BlobPart; mime: string }[] = [];
   try {
     for (const [id, ms] of bySheet) {
       const sh = sheetById(id);
       if (!sh?.pdf) continue;
-      const bytes = await sheetBytes(sh);
+      const bytes = await loading.get(id)!;
       const ctx = ctxOf(sh);
       if (kind === 'xfdf') {
         const geom = await pdfio.pageGeomOf(bytes, sh.page ?? 1);
@@ -106,7 +116,9 @@ function chooseExportSheets(kind: 'pdf' | 'xfdf' | 'flat', bySheet: Map<string, 
   const checks = order.map((s) => {
     const n = bySheet.get(s.id)!.length;
     const input = el('input', { type: 'checkbox', checked: anyHere ? here.includes(s.id) : false, value: s.id });
-    return el('label', { class: 'check' }, input, `${s.level} · ${s.id}`, el('span', { class: 'dim' }, ` ${n} markup${n > 1 ? 's' : ''}`));
+    // the file's own name in full (it wraps when the window is narrower; the window can be widened), and in the tooltip
+    return el('label', { class: 'check', title: `${s.source}\n${s.level} · ${s.id} · ${n} markup${n > 1 ? 's' : ''}` }, input,
+      el('span', { class: 'fname' }, `${s.level} · ${s.source}`), el('span', { class: 'dim' }, `${n} markup${n > 1 ? 's' : ''}`));
   });
   const inputs = checks.map((c) => c.querySelector('input')!);
   let go: HTMLButtonElement | null = null;
@@ -130,7 +142,7 @@ function chooseExportSheets(kind: 'pdf' | 'xfdf' | 'flat', bySheet: Map<string, 
       if (!ok) return resolve(null);
       const ids = inputs.filter((i) => i.checked).map((i) => i.value);
       resolve(ids.length ? ids : null);
-    }, 'Export');
+    }, 'Export', 'export');
     go = box.querySelector('button.on') as HTMLButtonElement;
     for (const i of inputs) i.addEventListener('change', sync);
     sync();
@@ -161,15 +173,49 @@ export function sheetForName(name: string, hint?: string): SheetInfo | undefined
 
 function chooseSheet(file: string): Promise<SheetInfo | null> {
   return new Promise((resolve) => {
-    const sel = el('select', null, ...S.project.sheets.map((s) => el('option', { value: s.id, selected: sheetsOnFocus().includes(s.id) }, `${s.level} · ${s.id}`)));
-    const box = popover(el('div', null, el('b', null, file), el('div', { class: 'dim' }, 'Which sheet?')), [sel], (ok) => resolve(ok ? sheetById(sel.value) ?? null : null));
-    void box;
+    const sel = el('select', null, ...S.project.sheets.map((s) => el('option', { value: s.id, selected: sheetsOnFocus().includes(s.id) }, `${s.level} · ${s.source}`)));
+    popover(el('div', null, fileTitle(file), el('div', { class: 'dim' }, 'Which sheet do these comments belong to?')), [sel], (ok) => resolve(ok ? sheetById(sel.value) ?? null : null), 'Import', 'import');
   });
 }
 
 const sheetsOnFocus = () => S.project.sheets.filter((s) => s.level === S.levels[S.focus]).map((s) => s.id);
 
-function popover(head: HTMLElement, body: HTMLElement[], done: (ok: boolean) => void, okLabel = 'Import'): HTMLElement {
+/** A file name as a dialog's heading: in full (it wraps when the window is narrower than the name), and in its tooltip. */
+function fileTitle(name: string): HTMLElement {
+  return el('b', { class: 'fname', title: name }, name);
+}
+
+/**
+ * Makes a dialog a window: placed in the middle of the plan, and its size can be dragged at its bottom
+ * right corner (long drawing file names then fit). The width chosen is kept for the next time, per kind.
+ */
+export function asWindow(box: HTMLElement, kind: string): void {
+  const stage = box.parentElement;
+  if (!stage) return;
+  const KEY = `fsv.dlgWidth.${kind}`;
+  try {
+    const w = Number(localStorage.getItem(KEY));
+    if (w > 200) box.style.width = `${Math.min(w, stage.clientWidth - 16)}px`;
+  } catch {
+    /* default size */
+  }
+  box.classList.add('win');
+  box.style.left = '8px'; // measured with the whole width of the plan to spread into, then centred
+  box.style.left = `${Math.max(8, Math.round((stage.clientWidth - box.offsetWidth) / 2))}px`;
+  if (typeof ResizeObserver === 'undefined') return;
+  let first = true;
+  new ResizeObserver(() => {
+    if (first) return void (first = false);
+    if (!box.style.width || !box.isConnected) return; // set by dragging the corner
+    try {
+      localStorage.setItem(KEY, String(box.offsetWidth));
+    } catch {
+      /* not kept */
+    }
+  }).observe(box);
+}
+
+function popover(head: HTMLElement, body: HTMLElement[], done: (ok: boolean) => void, okLabel = 'Import', kind = 'import'): HTMLElement {
   const box = el('div', { class: 'imp-pop', role: 'dialog' });
   let over = false;
   const finish = (ok: boolean) => {
@@ -188,6 +234,7 @@ function popover(head: HTMLElement, body: HTMLElement[], done: (ok: boolean) => 
     if (e.key === 'Enter' && !okBtn.disabled) finish(true);
   });
   document.getElementById('stage')!.append(box);
+  asWindow(box, kind);
   (box.querySelector('button.on') as HTMLButtonElement)?.focus();
   return box;
 }
@@ -221,7 +268,7 @@ function chooseAuthors(file: string, sheet: SheetInfo, found: Found[]): Promise<
       const input = el('input', { type: 'checkbox', checked: !g.shx, value: a });
       return el('label', { class: 'check', title: g.shx ? 'Text of the drawing itself (AutoCAD SHX), not comments' : '' }, input, `${a} (${g.n})`, g.shx ? el('span', { class: 'dim' }, ' drawing text') : null);
     });
-    popover(el('div', null, el('b', null, file), el('div', { class: 'dim' }, `→ ${sheet.level} · ${sheet.id}`)), checks, (ok) => {
+    popover(el('div', null, fileTitle(file), el('div', { class: 'dim fname', title: sheet.source }, `→ ${sheet.level} · ${sheet.source}`)), checks, (ok) => {
       if (!ok) return resolve(null);
       const keep = new Set(checks.map((c) => c.querySelector('input')!).filter((i) => i.checked).map((i) => i.value));
       resolve(usable.filter((f) => keep.has(f.author || '(no author)')).map((f) => f.markup!));
@@ -230,6 +277,7 @@ function chooseAuthors(file: string, sheet: SheetInfo, found: Found[]): Promise<
 }
 
 export async function importMarkups(files?: File[]): Promise<void> {
+  void lib().catch(() => {}); // the PDF reader loads while the files are being picked
   files ??= await pickFiles('.pdf,.xfdf,.json');
   if (!files.length) return;
   for (const file of files) {

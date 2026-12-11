@@ -23,6 +23,9 @@ function mapPts(m: Markup, f: (p: Pt) => Pt): void {
   if (m.type === 'callout' && m.pts.length >= 4) [m.pts[2], m.pts[3]] = normRect(m.pts[2], m.pts[3]);
 }
 
+/** Moves every point of a markup through f (boxes stay boxes). */
+export const mapMarkup = mapPts;
+
 const centre = (b: Box): Pt => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
 
 /** Moves each markup so the named edge (or centre line) of its box meets that of `to` (default: the selection's box). */

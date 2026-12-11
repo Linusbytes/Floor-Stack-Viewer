@@ -1,5 +1,6 @@
 // Automatic alignment in the browser: where a sheet sits on the reference sheet is found from the
-// drawings themselves (match.ts), in a worker. Works for the project's own sheets and for uploaded ones.
+// drawings themselves, in a worker: from the linework of CAD sheets (match.ts), and from the picture
+// itself for scans, photos and image exports (raster.ts), whatever their resolution, scale and skew.
 //
 //   autoAlign(ids)   find scale, quarter turn and offset from scratch
 //   snapAlign(id)    refine a rough manual alignment: the exact offset nearest to where the sheet is now
@@ -8,7 +9,8 @@ import { guessScale } from '../local/guess.ts';
 import { localPreview } from '../local/localsheets.ts';
 import { S, alignMat, compareId, emit, getAlign, levelSettings, pushAlignUndo, referenceId, setAlignAuto, sheetById, toast } from '../state.ts';
 import type { SheetAlign, SheetInfo } from '../types.ts';
-import { MIN_RATIO, MIN_VOTES, SCALE_GUESSES, confident, rotPt, type Found, type Rot, type SearchOpts, type Shift } from './match.ts';
+import { MIN_RATIO, MIN_VOTES, SCALE_GUESSES, confident, rotPt, type Found, type Rot, type SearchOpts } from './match.ts';
+import { similarity, toSheets, trusted, type PicFound, type PicOpts, type Refined } from './raster.ts';
 import { sheetLinework, type SheetLinework } from './vector.ts';
 
 // ---------------------------------------------------------------- worker
@@ -16,6 +18,8 @@ let worker: Worker | null = null;
 let seq = 0;
 const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 const inWorker = new Map<string, SheetLinework>();
+/** pictures handed to the worker: picture px per sheet px */
+const picIn = new Map<string, number>();
 
 function call<T>(msg: Record<string, unknown>, transfer: Transferable[] = []): Promise<T> {
   if (!worker) {
@@ -32,6 +36,7 @@ function call<T>(msg: Record<string, unknown>, transfer: Transferable[] = []): P
       waiting.clear();
       worker = null;
       inWorker.clear();
+      picIn.clear();
     };
   }
   const id = ++seq;
@@ -74,11 +79,18 @@ export interface AlignReport {
   against?: string;
   lines?: number;
   why?: string;
+  /** placed, but another placement fits nearly as well: to be looked at */
+  check?: boolean;
+}
+
+export interface AlignOpts {
+  /** the sheet to align against (default: the reference sheet, then sheets already aligned) */
+  against?: string;
 }
 
 // ---------------------------------------------------------------- vector
 async function byLinework(sheet: SheetInfo, target: SheetInfo): Promise<Found | null> {
-  const [La, Lb] = [await lines(sheet), await lines(target)];
+  const [La, Lb] = await Promise.all([lines(sheet), lines(target)]); // each PDF is read in its own worker: together, not in turn
   if (La.segs.length < 4 * 30 || Lb.segs.length < 4 * 30) return null;
   const unit = Lb.unit;
   const sa = scaleOf(sheet, La);
@@ -110,62 +122,56 @@ function previewImage(sheet: SheetInfo): Promise<HTMLImageElement> {
   });
 }
 
-/** Ink density (0 paper .. 1 ink) of a sheet's picture drawn at `s` picture px per sheet px, scaled k and turned rot. */
-function ink(img: HTMLImageElement, sheet: SheetInfo, n: number, s: number, k: number, rot: Rot): { data: Float32Array; ox: number; oy: number } {
+const PIC_PX = 2048;
+
+/** Hands a sheet's picture to the worker (once); returns picture px per sheet px. */
+async function picture(sheet: SheetInfo): Promise<number> {
+  const had = picIn.get(sheet.id);
+  if (had) return had;
+  const img = await previewImage(sheet);
+  const f = Math.min(1, PIC_PX / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.max(1, Math.round(img.naturalWidth * f));
+  const h = Math.max(1, Math.round(img.naturalHeight * f));
   const cv = document.createElement('canvas');
-  cv.width = cv.height = n;
+  cv.width = w;
+  cv.height = h;
   const ctx = cv.getContext('2d', { willReadFrequently: true })!;
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, n, n);
-  // rotated sheet's bounding box moved to the corner of the picture
-  const cs = [[0, 0], [sheet.width, 0], [0, sheet.height], [sheet.width, sheet.height]].map(([x, y]) => rotPt(rot, x * k * s, y * k * s));
-  const ox = -Math.min(...cs.map((c) => c[0]));
-  const oy = -Math.min(...cs.map((c) => c[1]));
-  const [c, si] = rotPt(rot, 1, 0);
-  const f = k * s;
-  ctx.setTransform(f * c, f * si, -f * si, f * c, ox, oy);
+  ctx.fillRect(0, 0, w, h);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, 0, 0, sheet.width, sheet.height);
-  const px = ctx.getImageData(0, 0, n, n).data;
-  const data = new Float32Array(n * n);
-  for (let i = 0; i < n * n; i++) data[i] = 1 - (px[4 * i] * 0.299 + px[4 * i + 1] * 0.587 + px[4 * i + 2] * 0.114) / 255;
+  ctx.drawImage(img, 0, 0, w, h);
+  const px = ctx.getImageData(0, 0, w, h).data;
   cv.width = cv.height = 0;
-  return { data, ox, oy };
+  await call({ kind: 'pic', sheet: sheet.id, rgba: px, w, h }, [px.buffer]);
+  const s = w / sheet.width;
+  picIn.set(sheet.id, s);
+  return s;
 }
 
-async function byPicture(sheet: SheetInfo, target: SheetInfo): Promise<{ k: number; rot: Rot; tx: number; ty: number; ratio: number; res: number } | null> {
-  const [ia, ib] = await Promise.all([previewImage(sheet), previewImage(target)]);
-  const sa = scaleOf(sheet, null);
-  const sb = scaleOf(target, null);
-  const k = sa && sb ? sa / sb : 1;
-  const big = Math.max(target.width, target.height, sheet.width * k, sheet.height * k);
-  const run = async (n: number, rot: Rot) => {
-    const s = n / 2 / big; // each picture fills at most half the field, so any shift between them fits
-    const a = ink(ia, sheet, n, s, k, rot);
-    const b = ink(ib, target, n, s, 1, 0);
-    const d = await call<Shift>({ kind: 'phase', a: a.data, b: b.data, n }, [a.data.buffer, b.data.buffer]);
-    return { rot, tx: (a.ox + d.dx) / s, ty: (a.oy + d.dy) / s, ratio: d.ratio, res: 1 / s };
-  };
-  // which way up, on small pictures; then the offset on large ones
-  let best: Awaited<ReturnType<typeof run>> | null = null;
-  for (const rot of [0, 90, 180, 270] as Rot[]) {
-    if (rot % 180 !== 0 && Math.abs(sheet.width - sheet.height) / Math.max(sheet.width, sheet.height) < 0.02) continue;
-    const r = await run(512, rot);
-    if (!best || r.ratio > best.ratio) best = r;
-    if (rot === 0 && r.ratio > 4) break;
-  }
-  if (!best || best.ratio < 1.6) return null;
-  const fine = await run(2048, best.rot);
-  if (fine.ratio < 1.6) return null;
-  return { k, ...fine };
+/** Where a sheet sits on the target, from the two pictures: sheet px -> target px. */
+async function byPicture(sheet: SheetInfo, target: SheetInfo): Promise<PicFound | null> {
+  const [sa, sb] = await Promise.all([picture(sheet), picture(target)]);
+  // a scanned PDF keeps the paper's size: the stated drawing scales then give the ratio (1 when they are not stated)
+  const ka = scaleOf(sheet, null);
+  const kb = scaleOf(target, null);
+  const hints = uniq([ka && kb ? ka / kb : 1, 1]).map((k) => (k * sb) / sa);
+  const f = await call<PicFound | null>({ kind: 'picmatch', a: sheet.id, b: target.id, o: { hints } satisfies PicOpts });
+  return f ? toSheets(f, sa, sb) : null;
 }
 
+const fromRel = (target: SheetInfo, rel: Mat): SheetAlign => {
+  const m = mul(alignMat(target.id), rel);
+  return { scale: Math.hypot(m[0], m[1]), rotation: (Math.atan2(m[1], m[0]) * 180) / Math.PI, tx: m[4], ty: m[5] };
+};
 // ---------------------------------------------------------------- one sheet
 function locked(sheet: SheetInfo): boolean {
   return !!levelSettings(S.levels.indexOf(sheet.level))?.locked;
 }
 
-async function alignOne(sheet: SheetInfo, targets: SheetInfo[]): Promise<AlignReport> {
+const thin = async (s: SheetInfo): Promise<boolean> => (await sheetLinework(S.base, S.project.dpi, s)).segs.length < 4 * 30;
+
+/** picTargets: the sheets to try as pictures when the linework gives nothing (none: linework only). */
+async function alignOne(sheet: SheetInfo, targets: SheetInfo[], picTargets: SheetInfo[]): Promise<AlignReport> {
   let why = 'no matching linework found';
   for (const target of targets) {
     try {
@@ -179,24 +185,31 @@ async function alignOne(sheet: SheetInfo, targets: SheetInfo[]): Promise<AlignRe
       why = String((err as Error).message ?? err);
     }
   }
-  // scans and pictures: the two images themselves
-  const target = targets[0];
-  try {
-    const [La, Lb] = [await sheetLinework(S.base, S.project.dpi, sheet), await sheetLinework(S.base, S.project.dpi, target)];
-    if (La.segs.length < 4 * 30 || Lb.segs.length < 4 * 30) {
-      const p = await byPicture(sheet, target);
-      if (p) {
-        setAlignAuto(sheet.id, compose(target, p.k, p.rot, p.tx, p.ty), { method: 'image', lines: 0, nextBest: 0, spreadPx: Number(p.res.toFixed(2)), against: target.id });
-        return { id: sheet.id, ok: true, method: 'picture', against: target.id };
+  // scans, photos and image exports (and CAD sheets whose linework did not match): the two pictures themselves
+  let unsure: { al: SheetAlign; f: PicFound; target: SheetInfo } | null = null;
+  for (const target of picTargets) {
+    try {
+      const f = await byPicture(sheet, target);
+      if (!f) continue;
+      const al = fromRel(target, similarity(f.k, f.deg, f.tx, f.ty));
+      if (trusted(f)) {
+        setAlignAuto(sheet.id, al, { method: 'image', lines: Math.round(f.agree), nextBest: Math.round(f.rival * f.agree), spreadPx: Number(f.rms.toFixed(2)), against: target.id });
+        return { id: sheet.id, ok: true, method: 'picture', against: target.id, lines: Math.round(f.agree) };
       }
+      // enough of the sheet agrees, but a second placement fits about as well
+      if (f.agree >= 12 && f.agree >= 0.08 * f.blocks && (!unsure || f.agree > unsure.f.agree)) unsure = { al, f, target };
       why = 'the pictures do not line up clearly';
+    } catch (err) {
+      why = String((err as Error).message ?? err);
     }
-  } catch (err) {
-    why = String((err as Error).message ?? err);
+  }
+  if (unsure) {
+    const { al, f, target } = unsure;
+    setAlignAuto(sheet.id, al, { method: 'image-check', lines: Math.round(f.agree), nextBest: Math.round(f.rival * f.agree), spreadPx: Number(f.rms.toFixed(2)), against: target.id });
+    return { id: sheet.id, ok: true, check: true, method: 'picture', against: target.id, lines: Math.round(f.agree) };
   }
   return { id: sheet.id, ok: false, method: '', why };
 }
-
 let running = false;
 export const autoAlignRunning = (): boolean => running;
 
@@ -204,13 +217,15 @@ export const autoAlignRunning = (): boolean => running;
  * Aligns the given sheets (all but the reference) to the reference sheet; a sheet that does not match it
  * directly is tried against sheets already aligned (its own level first). One undo step for the whole run.
  */
-export async function autoAlign(ids: string[], say = true): Promise<AlignReport[]> {
+export async function autoAlign(ids: string[], say = true, opts: AlignOpts = {}): Promise<AlignReport[]> {
   if (running) {
     toast('Auto-align is already running');
     return [];
   }
-  const ref = sheetById(referenceId());
-  const todo = ids.map((id) => sheetById(id)).filter((s): s is SheetInfo => !!s && s.id !== ref?.id && !locked(s));
+  // against a chosen sheet: that one stands in for the reference (the result is the same shared grid)
+  const ref = (opts.against ? sheetById(opts.against) : null) ?? sheetById(referenceId());
+  const root = referenceId();
+  const todo = ids.map((id) => sheetById(id)).filter((s): s is SheetInfo => !!s && s.id !== ref?.id && s.id !== root && !locked(s));
   if (!ref || !todo.length) {
     if (say) toast(ids.length && ids.every((id) => id === ref?.id) ? `${ref?.id} is the reference sheet: the others are aligned to it` : 'Nothing to align');
     return [];
@@ -231,7 +246,13 @@ export async function autoAlign(ids: string[], say = true): Promise<AlignReport[
         const others = [...solved, ...S.project.sheets.filter((s) => !pending.has(s.id) && s.id !== ref.id && s.id !== sheet.id && (S.alignment.sheets[s.id]?.auto || solved.includes(s)))];
         const targets = pass === 0 ? [ref] : uniqSheets([...others.filter((s) => s.level === sheet.level), ...others]).slice(0, 3);
         if (!targets.length) continue;
-        const rep = await alignOne(sheet, targets);
+        // as pictures: a scan first against a placed sheet of its own level (most in common), then the reference;
+        // a CAD sheet only once its linework has matched nothing
+        const isPic = await thin(sheet).catch(() => true);
+        const placed = (s: SheetInfo) => s.id === root || s.id === ref.id || (!pending.has(s.id) && !!S.alignment.sheets[s.id] && (!!S.alignment.sheets[s.id].auto || JSON.stringify([S.alignment.sheets[s.id].scale, S.alignment.sheets[s.id].rotation, S.alignment.sheets[s.id].tx, S.alignment.sheets[s.id].ty]) !== '[1,0,0,0]'));
+        const mates = opts.against ? [] : S.project.sheets.filter((s) => s.level === sheet.level && s.id !== sheet.id && placed(s));
+        const picTargets = pass === 0 ? (isPic ? uniqSheets([...mates, ref]).slice(0, 2) : []) : targets.slice(0, 2);
+        const rep = await alignOne(sheet, isPic ? [] : targets, picTargets);
         if (rep.ok) {
           pending.delete(sheet.id);
           solved.push(sheet);
@@ -251,16 +272,29 @@ export async function autoAlign(ids: string[], say = true): Promise<AlignReport[
       inWorker.delete(id);
       void call({ kind: 'drop', sheet: id }).catch(() => {});
     }
+    for (const id of [...picIn.keys()]) if (id !== ref.id) {
+      picIn.delete(id);
+      if (!inWorker.has(id)) void call({ kind: 'drop', sheet: id }).catch(() => {});
+    }
     emit('render', 'align', 'status', 'panels');
   }
   if (say) {
-    const ok = reports.filter((r) => r.ok).length;
-    const bad = reports.filter((r) => !r.ok);
-    toast(bad.length ? `Aligned ${ok} of ${reports.length} automatically. By hand (A): ${bad.map((r) => r.id).join(', ')}` : `Aligned ${ok} sheet${ok === 1 ? '' : 's'} automatically`);
+    toast(sayReports(reports));
   }
   return reports;
 }
 const lastWhy = new Map<string, string>();
+
+/** One line on what a run did and what is left for the user. */
+export function sayReports(reports: AlignReport[]): string {
+  const ok = reports.filter((r) => r.ok).length;
+  const bad = reports.filter((r) => !r.ok);
+  const check = reports.filter((r) => r.check);
+  const parts = [bad.length ? `Aligned ${ok} of ${reports.length} automatically` : `Aligned ${ok} sheet${ok === 1 ? '' : 's'} automatically`];
+  if (check.length) parts.push(`look over: ${check.map((r) => r.id).join(', ')}`);
+  if (bad.length) parts.push(`by hand (A): ${bad.map((r) => r.id).join(', ')}`);
+  return parts.join(' · ');
+}
 const uniqSheets = (v: SheetInfo[]) => v.filter((s, i) => v.indexOf(s) === i);
 
 /**
@@ -287,14 +321,24 @@ export async function snapAlign(id: string, radiusPx = 150): Promise<boolean> {
     const k = Math.hypot(rel[0], rel[1]);
     const deg = (Math.atan2(rel[1], rel[0]) * 180) / Math.PI;
     const q = (((Math.round(deg / 90) * 90) % 360) + 360) % 360;
-    if (Math.abs(deg - Math.round(deg / 90) * 90) > 0.6) {
-      toast('Snap needs the sheet square to the one underneath: set the rotation first (two control points do it)');
-      return false;
-    }
-    const [La, Lb] = [await lines(sheet), await lines(target)];
-    if (La.segs.length < 4 * 30 || Lb.segs.length < 4 * 30) {
-      toast('No linework to snap to (a scan or picture): use control points');
-      return false;
+    const [La, Lb] = await Promise.all([lines(sheet), lines(target)]); // each PDF is read in its own worker: together, not in turn
+    const square = Math.abs(deg - Math.round(deg / 90) * 90) <= 0.6;
+    if (!square || La.segs.length < 4 * 30 || Lb.segs.length < 4 * 30) {
+      // a scan or picture (or a sheet lying askew): the two pictures, block by block, from where the sheet is now
+      const [sa, sb] = await Promise.all([picture(sheet), picture(target)]);
+      const T = mul([sb, 0, 0, sb, 0, 0], mul(rel, [1 / sa, 0, 0, 1 / sa, 0, 0]));
+      const r = await call<Refined | null>({ kind: 'picrefine', a: sheet.id, b: target.id, T });
+      if (!r || !trusted(r)) {
+        toast('No clear fit near here: move the sheet closer (within a few per cent of its size), or use control points');
+        return false;
+      }
+      const back = mul([1 / sb, 0, 0, 1 / sb, 0, 0], mul(r.T, [sa, 0, 0, sa, 0, 0]));
+      pushAlignUndo();
+      const before = getAlign(sheet.id);
+      const al = fromRel(target, back);
+      setAlignAuto(sheet.id, al, { method: 'image', lines: Math.round(r.agree), nextBest: Math.round(r.rival * r.agree), spreadPx: Number((r.rms / sb).toFixed(2)), against: target.id });
+      toast(`Snapped onto ${target.id} by picture: moved ${Math.hypot(al.tx - before.tx, al.ty - before.ty).toFixed(1)} px · ${Math.round(r.agree)} areas agree`);
+      return true;
     }
     // a scale within 0.3 % of a round ratio is meant to be that ratio
     const nice = uniq([(scaleOf(sheet, La) ?? 1) / (scaleOf(target, Lb) ?? 1), ...SCALE_GUESSES]).find((v) => Math.abs(v / k - 1) < 0.003) ?? k;
@@ -316,6 +360,10 @@ export async function snapAlign(id: string, radiusPx = 150): Promise<boolean> {
   } finally {
     running = false;
     S.alignBusy = '';
+    for (const pid of [...picIn.keys()]) {
+      picIn.delete(pid);
+      if (!inWorker.has(pid)) void call({ kind: 'drop', sheet: pid }).catch(() => {});
+    }
     emit('render', 'align', 'status');
   }
 }
