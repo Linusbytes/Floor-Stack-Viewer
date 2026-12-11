@@ -10,6 +10,9 @@
       (function () {
         var q = new URLSearchParams(location.search);
         if (q.get('local')) return;
+        // a viewer shipped without a project of its own (see src/tutorial/entry.ts appMode) asks for none
+        var mode = document.querySelector('meta[name="fsv-mode"]');
+        if (mode && mode.content === 'app' && !q.get('project')) return;
         var b = q.get('project') || './project/';
         if (b.slice(-1) !== '/') b += '/';
         var files = {};

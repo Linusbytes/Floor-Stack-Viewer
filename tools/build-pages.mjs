@@ -30,6 +30,12 @@ console.log(`Copying public/project -> dist/${folder} ...`);
 fs.rmSync(dstProject, { recursive: true, force: true });
 fs.cpSync(srcProject, dstProject, { recursive: true });
 fs.writeFileSync(path.join(dist, '.nojekyll'), '');
+// the page says that the viewer has no project of its own, so it asks the server for none (src/tutorial/entry.ts appMode)
+{
+  const page = path.join(dist, 'index.html');
+  const html = fs.readFileSync(page, 'utf8').replace(/\s*<meta name="fsv-mode"[^>]*>/, '');
+  fs.writeFileSync(page, asSample ? html.replace(/<head>/i, '<head>\n    <meta name="fsv-mode" content="app" />') : html);
+}
 
 // Exact-case path verifier (GitHub Pages serves from case-sensitive Linux)
 const dirCache = new Map();

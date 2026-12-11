@@ -114,7 +114,8 @@ async function pump(): Promise<void> {
         await new Promise((r) => setTimeout(r, Math.max(150, busyUntil - performance.now())));
         continue;
       }
-      const w = queue.shift()!;
+      const w = queue.shift();
+      if (!w) break; // the list was replaced by an empty one while this loop waited for a quiet moment
       const key = w.url + '#' + w.page;
       if (warmed.has(key)) continue;
       try {

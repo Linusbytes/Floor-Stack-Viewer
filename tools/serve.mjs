@@ -121,6 +121,17 @@ const server = http.createServer((req, res) => {
       ETag: tag,
       'Last-Modified': st.mtime.toUTCString(),
     };
+    // --no-project: the page carries the mark that the viewer has no project of its own (as build-pages --sample writes it)
+    if (noProject && !inProject && rel === '/index.html') {
+      fs.readFile(file, 'utf8', (e, html) => {
+        if (res.destroyed || res.writableEnded) return;
+        if (e) return void res.writeHead(500).end();
+        const body = Buffer.from(html.replace(/<head>/i, '<head>\n    <meta name="fsv-mode" content="app" />'));
+        res.writeHead(200, { 'Content-Type': TYPES['.html'], 'Cache-Control': 'no-cache', 'Content-Length': body.length });
+        res.end(req.method === 'HEAD' ? undefined : body);
+      });
+      return;
+    }
     const compress = TEXT.has(ext) && st.size >= MIN_GZIP;
     if (compress) headers.Vary = 'Accept-Encoding';
     // the browser has this very version: no body

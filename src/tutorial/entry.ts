@@ -9,8 +9,14 @@
 //   - leaving it is a plain navigation back to the app.
 
 export const TUTORIAL_NAME = 'Tutorial sample building';
-/** Where the sample may be, in the order tried. */
-export const SAMPLE_BASES = ['./sample/', './project/'] as const;
+/**
+ * The page says when the viewer is shipped without a project of its own: <meta name="fsv-mode" content="app">,
+ * written by tools/build-pages.mjs --sample and by tools/serve.mjs --no-project. The viewer then asks the server
+ * for no project files at start, and the sample is at ./sample/.
+ */
+export const appMode = (): boolean => document.querySelector<HTMLMetaElement>('meta[name="fsv-mode"]')?.content === 'app';
+/** Where the sample may be, in the order tried (the likely place first, so nothing is asked for in vain). */
+export const sampleBases = (): string[] => (appMode() ? ['./sample/', './project/'] : ['./project/', './sample/']);
 const DONE_KEY = 'floor-stack-viewer/tutorialDone';
 export const RESTART_EVENT = 'fsv-tutorial-restart';
 
@@ -43,7 +49,7 @@ export function markTutorialDone(): void {
 
 /** The first sample folder that holds a project, or null when this server has none. */
 export async function sampleBase(): Promise<string | null> {
-  for (const base of SAMPLE_BASES) {
+  for (const base of sampleBases()) {
     try {
       const res = await fetch(base + 'project.json', { cache: 'no-cache' });
       // a dev server may answer a missing file with its index page

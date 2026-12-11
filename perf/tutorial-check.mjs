@@ -1,4 +1,4 @@
-﻿// Does the tutorial cost anything? Compares the viewer in normal use with the viewer in tutorial mode.
+// Does the tutorial cost anything? Compares the viewer in normal use with the viewer in tutorial mode.
 //   node perf/tutorial-check.mjs <baseUrl> [<baseUrl of a server started with --no-project>]
 // Checks, in a real Chrome:
 //   normal    the tutorial's files are not requested; no frame is drawn while idle; level-step and zoom timings
@@ -6,6 +6,8 @@
 //             has the same size as in normal use; the same timings; its storage is apart from the project's
 //   empty     (second address) the viewer starts with no project and offers the tutorial; the tutorial opens the sample
 // Prints PASS / FAIL lines and one JSON object; exit code 1 if anything failed.
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { launch, sleep, waitApp } from './lib/cdp.mjs';
 
 const base = (process.argv[2] ?? 'http://127.0.0.1:4273/').replace(/\/?$/, '/');
@@ -59,6 +61,8 @@ async function session(url, extra) {
   const reqs = [];
   await b.send('Network.enable');
   b.on('Network.requestWillBeSent', (p) => reqs.push(p.request.url));
+  const missing = [];
+  b.on('Network.responseReceived', (p) => { if (p.response.status >= 400) missing.push(` `); });
   try {
     await b.send('Page.navigate', { url });
     const started = await b.js(`(async () => { const t0 = performance.now(); while (!window.fsv && !document.body.dataset.start && performance.now() - t0 < 30000) await new Promise((r) => setTimeout(r, 50)); return window.fsv ? 'app' : document.body.dataset.start ? 'start' : 'none'; })()`);
@@ -68,7 +72,7 @@ async function session(url, extra) {
       m = await b.js(MEASURE, { timeout: 180000 });
     }
     const more = extra ? await extra(b, started) : null;
-    return { started, m, more, reqs, errors: b.errors.slice(0, 5) };
+    return { started, m, more, reqs, missing, errors: b.errors.slice(0, 5) };
   } finally {
     await b.close();
   }
@@ -85,7 +89,7 @@ say(!normal.reqs.some((u) => /\/assets\/tutorial-/.test(u)), 'normal: the tutori
 say(!normal.reqs.some((u) => /\/text\//.test(u)), 'normal: the search index is not fetched at start (fix 4)');
 say(normal.m.idleFrames <= 1, 'normal: nothing is drawn while idle', `${normal.m.idleFrames} frames in 2 s`);
 say(!normal.more.card && normal.more.button, 'normal: no tutorial card; the tutorial button is in the ribbon');
-say(!normal.errors.length, 'normal: no page errors', normal.errors.join(' | '));
+say(!normal.errors.length, 'normal: no page errors', normal.errors.join(' | ').slice(0, 900));
 
 // ---- the search index still loads when Find is opened
 const find = await session(base, async (b) => {
@@ -140,7 +144,7 @@ say(t.set0 && !t.set0.done && t.set0.ring && t.set1?.done && t.sets.length === 2
 say(t.idle <= 1 && tut.m.idleFrames <= 1, 'tutorial: nothing is drawn while idle with the card open', `${tut.m.idleFrames} and ${t.idle} frames in 2 s`);
 say(out.tutorial.canvas === out.normal.canvas, 'tutorial: the plan has the same size as in normal use', out.tutorial.canvas);
 say(/own drawings/i.test(t.last?.title ?? '') && t.closed && t.doneFlag === '1' && !!t.reopened, 'tutorial: runs to the end, closes, and reopens from the ribbon button');
-say(!tut.errors.length && tut.m.ctxLost === 0, 'tutorial: no page errors, no lost graphics context', tut.errors.join(' | '));
+say(!tut.errors.length && tut.m.ctxLost === 0, 'tutorial: no page errors, no lost graphics context', tut.errors.join(' | ').slice(0, 900));
 // speed: the tutorial must not make the viewer slower (allowing for run-to-run noise: 25 % or 30 ms)
 const slower = (a, b) => b > a * 1.25 && b - a > 30;
 say(!slower(out.normal.levelStepMs, out.tutorial.levelStepMs), 'speed: level step, until drawn in full', `normal ${out.normal.levelStepMs} ms, tutorial ${out.tutorial.levelStepMs} ms`);
@@ -156,6 +160,35 @@ if (emptyBase) {
   out.empty = empty.more;
   say(empty.started === 'start' && !!empty.more.link && !empty.more.note, 'empty app: starts with the drop target and offers the tutorial', empty.more.link ?? '');
   say(!empty.reqs.some((u) => /\/assets\/tutorial-/.test(u)), 'empty app: the tutorial files are not downloaded');
+  say(!empty.missing.length && !empty.errors.length, 'empty app: no request fails (nothing is asked for that is not there), no page errors', [...empty.missing, ...empty.errors].join(' | '));
+  // adding a drawing from the start screen: file dialog, Add drawings dialog, then the viewer opens on the new stack
+  const file = fileURLToPath(new URL('../public/project/pdf/', import.meta.url)) + readdirSync(new URL('../public/project/pdf/', import.meta.url)).find((f) => f.endsWith('.pdf'));
+  const up = await session(emptyBase, async (b) => {
+    const r = {};
+    await b.send('DOM.enable');
+    await b.send('Page.setInterceptFileChooserDialog', { enabled: true });
+    let chosen = false;
+    b.on('Page.fileChooserOpened', (p) => { chosen = true; void b.send('DOM.setFileInputFiles', { files: [file], backendNodeId: p.backendNodeId }); });
+    const at = await b.js(`(() => { const r = document.querySelector('.start-hint').getBoundingClientRect(); return [r.left + r.width / 2, r.top + 24]; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 });
+    for (let i = 0; i < 50 && !chosen; i++) await sleep(100);
+    r.fileDialog = chosen;
+    const add = `[...document.querySelectorAll('#stage button.pb.on')].find((x) => /^Add \\d+$/.test(x.textContent.trim()))`;
+    for (let i = 0; i < 150 && !(await b.js(`!!(${add})`)); i++) await sleep(100);
+    r.addButton = await b.js(`(${add})?.textContent ?? null`);
+    await b.js(`(() => { for (const i of document.querySelectorAll('#stage input.up-in.bad')) { i.value = 'L3'; i.dispatchEvent(new Event('input', { bubbles: true })); } })()`);
+    await sleep(300);
+    await b.js(`(${add})?.click()`);
+    // the page reloads on the new stack
+    for (let i = 0; i < 300; i++) {
+      await sleep(200);
+      const s = await b.js(`({ local: new URLSearchParams(location.search).get('local'), app: !!window.fsv, sheets: window.fsv?.S.project.sheets.length ?? 0 })`).catch(() => null);
+      if (s?.app && s.sheets) { r.opened = s; break; }
+    }
+    return r;
+  });
+  say(up.more.fileDialog && !!up.more.addButton && !!up.more.opened?.local && up.more.opened.sheets === 1, 'empty app: a drawing added from the start screen opens as a new stack', JSON.stringify(up.more));
+  say(!up.errors.length, 'empty app: adding a drawing raises no page error', up.errors.join(' | '));
   const sample = await session(emptyBase + '?tutorial=1', async (b) => b.js(`({ card: !!document.querySelector('.tut-card'), base: fsv.S.base })`));
   say(sample.started === 'app' && sample.more.card && sample.more.base === './sample/' && sample.m.project === 'Tutorial sample building', 'empty app: the tutorial opens the sample from ./sample/', sample.more.base);
 }

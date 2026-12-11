@@ -56,7 +56,7 @@ import { registerTabs } from './shell/tabs.ts';
 import { registerMarkupTabs } from './shell/markupTabs.ts';
 import { initProps, renderProps } from './shell/propsPane.ts';
 import { initPaneHead } from './shell/paneHead.ts';
-import { SAMPLE_BASES, TUTORIAL_NAME, inTutorial, offerTutorial, sampleBase, startTutorial } from './tutorial/entry.ts';
+import { TUTORIAL_NAME, sampleBases, appMode, inTutorial, offerTutorial, sampleBase, startTutorial } from './tutorial/entry.ts';
 
 interface Local {
   base: string;
@@ -68,13 +68,15 @@ async function boot(): Promise<void> {
   const q = new URLSearchParams(location.search);
   // ?tutorial: the sample building, under its own project name, with the guided card (src/tutorial/entry.ts)
   const tutorial = inTutorial();
-  const base = tutorial ? ((await sampleBase()) ?? SAMPLE_BASES[0]) : (q.get('project') ?? './project/');
+  const base = tutorial ? ((await sampleBase()) ?? sampleBases()[0]) : (q.get('project') ?? './project/');
   S.base = base.endsWith('/') ? base : base + '/';
   // ?local=<name>: a stack made only of drawings added in this browser (no project folder is read)
   let localName = tutorial ? null : q.get('local');
-  if (!localName) A.prefetchText(['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json']);
+  // a viewer shipped without a project (appMode) asks the server for none, unless the address names one
+  const none = appMode() && !tutorial && !q.get('project');
+  if (!localName && !none) A.prefetchText(['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json']);
 
-  const projText = localName ? null : await A.fetchText('project.json');
+  const projText = localName || none ? null : await A.fetchText('project.json');
   if (!projText && !localName && !tutorial) localName = (await localProjectNames()).filter((n) => n !== TUTORIAL_NAME)[0] ?? null;
   const emptyProject = (name: string): Project => ({ name, dpi: 200, levels: [], sets: [], defaultSets: [], sheets: [] });
   const project = projText ? (JSON.parse(projText) as Project) : emptyProject(localName ?? 'My drawings');
@@ -330,6 +332,7 @@ function alignKey(e: KeyboardEvent, k: string, mod: boolean): boolean {
 /** No drawings at all (no project folder, nothing added yet): start from the user's own files. */
 function startScreen(note: string, offer = true): void {
   S.settings = defaultSettings(S.project);
+  S.alignment = A.parseAlignment(null); // no sheets yet: the Add drawings dialog reads the reference sheet from it
   initStartShell(note); // title bar and a drop target; there is nothing yet for the ribbon to act on
   const stage = document.getElementById('stage')!;
   if (offer) void offerTutorial(stage.querySelector<HTMLElement>('.start-hint')); // a link to the tutorial, when its sample is on this server

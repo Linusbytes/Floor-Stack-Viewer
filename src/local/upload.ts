@@ -237,7 +237,8 @@ function dialog(rows: Row[], standalone: boolean, asComments: (() => void) | nul
     if (standaloneNow && (place === 'copy' || place === 'points')) placeSel.value = 'auto';
     const p = placeSel.value as Place;
     const keep = targetSel.value;
-    const ref = referenceId();
+    // with no drawings yet (start screen) there is no reference sheet to name
+    const ref = S.project.sheets.length ? referenceId() : '';
     const sheets = standaloneNow ? [] : placedSheets();
     const label = (s: SheetInfo) => `${s.level} · ${s.id}` + (s.id === ref ? ' (reference)' : '');
     const first = p === 'copy'
