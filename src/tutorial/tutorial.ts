@@ -8,6 +8,7 @@
 //   - take the wheel or the keys from the plan: the card handles neither, and gives the focus back after a click;
 //   - write into the user's work: the sample is open under its own project name (entry.ts).
 import './tutorial.css';
+import { APP_TITLE } from '../appName.ts';
 import { onMarkups, MK } from '../markup/store.ts';
 import { S, on } from '../state.ts';
 import { RESTART_EVENT, leaveUrl, markTutorialDone } from './entry.ts';
@@ -312,6 +313,6 @@ export function start(): void {
     window.addEventListener('resize', queuePlace);
     window.addEventListener(RESTART_EVENT, open);
   }
-  document.title = 'Tutorial – Floor Stack Viewer';
+  document.title = `Tutorial – ${APP_TITLE}`;
   open();
 }

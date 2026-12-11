@@ -5,6 +5,7 @@
 //            snapshot, the description and the reply thread
 // Helvetica / Helvetica-Bold (WinAnsi), text wrapped with the standard AFM widths.
 // A small self-contained multi-page writer; the image helpers come from pdf.ts.
+import { APP_TITLE } from '../appName.ts';
 import { unzlibSync, zlibSync } from 'fflate';
 import { flateImage, pdfDate, pdfText, pdfUtf16, type PdfImage } from '../pdf.ts';
 import { levelOrder, type IssueRow } from './xlsxReport.ts';
@@ -534,7 +535,7 @@ function serialise(d: Doc, opts: IssuesPdfOptions): Uint8Array {
   obj(pagesId, `<< /Type /Pages /Kids [${pageIds.map(([p]) => `${p} 0 R`).join(' ')}] /Count ${pageIds.length} >>`);
   obj(f1, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
   obj(f2, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
-  obj(info, `<< /Title ${pdfUtf16(`${opts.project} issue register`)} /Author ${pdfUtf16(opts.user || '')} /Producer (Floor Stack Viewer) /CreationDate ${pdfDate(opts.generated)} >>`);
+  obj(info, `<< /Title ${pdfUtf16(`${opts.project} issue register`)} /Author ${pdfUtf16(opts.user || '')} /Producer (${APP_TITLE}) /CreationDate ${pdfDate(opts.generated)} >>`);
   for (const [name, id] of imageIds) {
     const img = d.images.get(name)!;
     const dict =

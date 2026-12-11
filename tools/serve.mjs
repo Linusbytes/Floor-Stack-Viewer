@@ -167,6 +167,6 @@ server.on('error', (err) => {
 
 server.listen(port, host, () => {
   const url = `http://127.0.0.1:${port}/`;
-  console.log(`Floor Stack Viewer running at ${url}` + (host === '127.0.0.1' ? '' : ` (listening on ${host}: other machines can open it at this machine's address)`) + '\nPress Ctrl+C to stop.');
+  console.log(`Linus - Floor Stack Viewer running at ${url}` + (host === '127.0.0.1' ? '' : ` (listening on ${host}: other machines can open it at this machine's address)`) + '\nPress Ctrl+C to stop.');
   if (args.includes('--open')) exec(`start "" "${url}"`);
 });

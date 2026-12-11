@@ -1,3 +1,4 @@
+import { APP_TITLE } from './appName.ts';
 import { canvasBox } from './canvasBox.ts';
 import './style.css';
 import './search/search.css';
@@ -166,7 +167,7 @@ async function boot(): Promise<void> {
   const renderer = new Renderer(canvas);
   A.bindRenderer(renderer);
   bindPictures(renderer);
-  document.title = `${project.name} – Floor Stack Viewer`;
+  document.title = `${project.name} – ${APP_TITLE}`;
   initUI();
   if (S.settings.view) S.view = { ...S.settings.view };
   else A.fitView();

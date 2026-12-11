@@ -1,4 +1,4 @@
-# Floor Stack Viewer
+# Linus - Floor Stack Viewer (Ver 2.0)
 
 Cycle through aligned floor plans as see-through layers to trace risers and services between floors.
 The tool speeds up an engineer's judgement; it does not make the judgement.

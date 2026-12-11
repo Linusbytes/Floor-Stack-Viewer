@@ -1,5 +1,6 @@
 // PDF export of the current view: the composed canvas (ghosts, risers, comment pins)
 // on one landscape A3 page with a footer line. The PDF itself is written by pdf.ts.
+import { APP_TITLE } from './appName.ts';
 import { diffActive } from './diff.ts';
 import { buildPdf, flateImage, type PdfImage } from './pdf.ts';
 import { view3dOn } from './view3d.ts';
@@ -36,7 +37,7 @@ export function pdfFooter(date = new Date()): string {
     if (flat) parts.push(`Zoom ${Math.round(S.view.zoom * 100)}%`);
   }
   if (S.mode === 'align') parts.push(`Zoom ${Math.round(S.view.zoom * 100)}%`);
-  parts.push(when, 'Floor Stack Viewer');
+  parts.push(when, APP_TITLE);
   return parts.join('  ·  ');
 }
 

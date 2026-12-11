@@ -5,6 +5,7 @@
 //
 // The ribbon body has one height on every tab and contextual tabs only add a label to the strip,
 // so the plan never changes size when the ribbon changes (docs/core-inventory.md, 7 and 8).
+import { APP_TITLE } from '../appName.ts';
 import './shell.css';
 import * as A from '../actions.ts';
 import { exportMarkups, importMarkups } from '../markup/io.ts';
@@ -249,14 +250,14 @@ function buildTabStrip(host: HTMLElement): void {
 // ---------------------------------------------------------------- title bar
 function buildTitleBar(host: HTMLElement): void {
   const c = collect(() => [
-    el('span', { class: 'mark', title: 'Floor Stack Viewer', html: icon('mark', 'brand') }),
+    el('span', { class: 'mark', title: APP_TITLE, html: icon('mark', 'brand') }),
     mini('folder-open', 'Add drawings', addDwg, { key: 'Ctrl+O', fam: 'nav' }),
     mini('save', 'Save markups.json', () => void exportMarkups('json'), { fam: 'nav' }),
     mini('camera', 'Snapshot of the view to the clipboard', () => void snapshot('clip'), { key: 'S', fam: 'nav' }),
     el('span', { class: 'qsep' }),
     mini('undo-2', 'Undo', () => undoSmart(), { key: 'Ctrl+Z', fam: 'nav', disabled: () => !undoList(false).length }),
     mini('redo-2', 'Redo', () => undoSmart(true), { key: 'Ctrl+Y', fam: 'nav', disabled: () => !undoList(true).length }),
-    el('span', { class: 'ttl' }, `${S.project.name} – Floor Stack Viewer`),
+    el('span', { class: 'ttl' }, `${S.project.name} – ${APP_TITLE}`),
   ]);
   host.replaceChildren(...c.made);
   const prev = chromeUpdate;
@@ -341,8 +342,8 @@ function buildStatusBar(host: HTMLElement, canvas: HTMLCanvasElement): void {
 export function initStartShell(note: string): void {
   document.body.dataset.start = '1';
   document.getElementById('titlebar')!.replaceChildren(
-    el('span', { class: 'mark', title: 'Floor Stack Viewer', html: icon('mark', 'brand') }),
-    el('span', { class: 'ttl' }, 'Floor Stack Viewer'));
+    el('span', { class: 'mark', title: APP_TITLE, html: icon('mark', 'brand') }),
+    el('span', { class: 'ttl' }, APP_TITLE));
   document.getElementById('stage')!.append(
     el('div', { class: 'start-hint' },
       el('span', { html: icon('folder-open', 'nav') }),

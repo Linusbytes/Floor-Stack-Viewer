@@ -4,6 +4,7 @@
 // date/time, user, north arrow, scale bar). To the clipboard (pastes into
 // Outlook / Word / PowerPoint), PNG or PDF; Shift+S drags a region first.
 // Also renders the location crops of the issue export.
+import { APP_TITLE } from './appName.ts';
 import * as A from './actions.ts';
 import { bbox, type Markup } from './markup/model.ts';
 import { MK, mmPerStackPx } from './markup/store.ts';
@@ -40,7 +41,7 @@ export function stampLines(date = new Date()): { title: string; levels: string; 
     title: S.project.name,
     levels,
     sheets,
-    meta: `${stampDate(date)}  ·  ${MK.prefs.author || 'EWC'}  ·  Floor Stack Viewer`,
+    meta: `${stampDate(date)}  ·  ${MK.prefs.author || 'EWC'}  ·  ${APP_TITLE}`,
   };
 }
 

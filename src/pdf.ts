@@ -1,3 +1,4 @@
+import { APP_TITLE } from './appName.ts';
 import { zlibSync } from 'fflate';
 
 export const A3_LANDSCAPE: [number, number] = [1190.55, 841.89];
@@ -137,7 +138,7 @@ export function buildPdf(opts: PdfOptions): Uint8Array {
   obj(4, `<< /Length ${content.length} >>`, content);
   obj(5, imgDict, img.data);
   obj(6, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
-  obj(7, `<< /Title ${pdfUtf16(opts.title ?? '')} /Producer (Floor Stack Viewer) /CreationDate ${pdfDate(opts.date ?? new Date())} >>`);
+  obj(7, `<< /Title ${pdfUtf16(opts.title ?? '')} /Producer (${APP_TITLE}) /CreationDate ${pdfDate(opts.date ?? new Date())} >>`);
 
   const xrefPos = offset;
   const count = offsets.length;

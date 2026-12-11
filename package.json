@@ -1,6 +1,6 @@
 {
   "name": "floor-stack-viewer",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Cycle through aligned building floor plans as see-through layers to trace risers between floors.",
   "type": "module",

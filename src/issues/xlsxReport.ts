@@ -2,6 +2,7 @@
 // location in the viewer and an embedded thumbnail of the cropped snapshot, plus
 // a Summary sheet (counts by level × status and by owner).
 // Written by hand (SpreadsheetML + DrawingML), zipped with fflate.
+import { APP_TITLE } from '../appName.ts';
 import { strToU8, zipSync } from 'fflate';
 import { colName } from '../xlsx.ts';
 
@@ -365,13 +366,13 @@ export function writeIssuesXlsx(rows: IssueRow[], opts: { project: string; gener
   files['docProps/core.xml'] = strToU8(
     HEAD +
       '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
-      `<dc:title>${esc(`${opts.project} issue register`)}</dc:title><dc:creator>Floor Stack Viewer</dc:creator>` +
+      `<dc:title>${esc(`${opts.project} issue register`)}</dc:title><dc:creator>${APP_TITLE}</dc:creator>` +
       `<dcterms:created xsi:type="dcterms:W3CDTF">${iso}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${iso}</dcterms:modified>` +
       '</cp:coreProperties>',
   );
   files['docProps/app.xml'] = strToU8(
     HEAD +
-      '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Floor Stack Viewer</Application></Properties>',
+      '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>' + APP_TITLE + '</Application></Properties>',
   );
   files['xl/workbook.xml'] = strToU8(
     HEAD +
