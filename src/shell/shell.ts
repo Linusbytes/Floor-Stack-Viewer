@@ -10,6 +10,7 @@ import './shell.css';
 import * as A from '../actions.ts';
 import { exportMarkups, importMarkups } from '../markup/io.ts';
 import { MK, onMarkups, redoMarkup, scaleText, sheetAt, undoMarkup } from '../markup/store.ts';
+import { addedIds, addedIdsOf, clearPickedStacks, discardDrawings, pickedStacks, togglePickedStack } from '../local/discard.ts';
 import { addDrawings } from '../local/upload.ts';
 import { openSearch } from '../search/searchUi.ts';
 import { currentTab, showTab, type Tab } from '../sideTabs.ts';
@@ -183,6 +184,7 @@ function fileMenu(): MenuItem[] {
   return [
     { head: 'Drawings' },
     { label: 'Add drawings…', key: 'Ctrl+O', icon: 'folder-open', fam: 'nav', run: addDwg },
+    { label: addedIds().length ? `Discard all added drawings (${addedIds().length})…` : 'Discard all added drawings', disabled: !addedIds().length, run: () => void discardDrawings(addedIds(), 'every drawing added in this browser') },
     null,
     { head: 'Comments' },
     { label: 'Import comments…  (PDF, XFDF, markups.json)', icon: 'file-down', fam: 'manage', run: () => void importMarkups() },
@@ -241,6 +243,8 @@ function buildTabStrip(host: HTMLElement): void {
     el('span', { class: 'grow' }),
     mini('search', 'Find on all floors', () => togglePane('search'), { key: 'Ctrl+F', fam: 'nav', on: () => paneOn('search'), cls: 'strong' }),
     mini('keyboard', 'Keyboard and mouse shortcuts', showHelp, { key: '?' }),
+    // the side pane, opened and closed from here whatever it last showed
+    mini('panel-right', 'Side pane: open or close it', () => showTab(currentTab(), true), { fam: 'nav', on: () => document.body.dataset.side !== 'closed' }),
     mini('graduation-cap', inTutorial() ? 'Start the tutorial again' : 'Tutorial: a guided tour on a sample building (your drawings stay as they are)', openTutorial),
     pinToggle(),
   ]);
@@ -338,12 +342,29 @@ function buildDocTabs(host: HTMLElement): void {
     tab.addEventListener('pointercancel', up);
   };
 
+  /** Right-click on a stack tab: discard the drawings added in this browser, of this stack, of the picked stacks, or all. */
+  const tabMenu = (tab: HTMLElement, id: string, name: string) => {
+    const picks = pickedStacks();
+    const own = addedIdsOf([id]).length, ofPicked = addedIdsOf(picks).length, all = addedIds().length;
+    menu(tab, [
+      { head: 'Discard drawings added in this browser' },
+      { label: own ? `Discard the drawings of ${name} (${own})…` : `${name}: no added drawings to discard`, disabled: !own, run: () => void discardDrawings(addedIdsOf([id]), name) },
+      { label: picks.length ? `Discard the drawings of the ${picks.length} picked stack${picks.length === 1 ? '' : 's'} (${ofPicked})…` : 'Discard the drawings of the picked stacks (Ctrl+click tabs to pick)', disabled: !ofPicked, run: () => void discardDrawings(addedIdsOf(picks), `${picks.length} picked stacks`) },
+      { label: all ? `Discard all added drawings (${all})…` : 'Discard all added drawings', disabled: !all, run: () => void discardDrawings(addedIds(), 'every drawing added in this browser') },
+      null,
+      { label: picks.includes(id) ? `Unpick ${name}` : `Pick ${name}`, key: 'Ctrl+click', run: () => togglePickedStack(id) },
+      { label: 'Pick every stack', disabled: picks.length === S.project.sets.length, run: () => { for (const s of S.project.sets) if (!pickedStacks().includes(s.id)) togglePickedStack(s.id); } },
+      { label: 'Unpick all', disabled: !picks.length, run: clearPickedStacks },
+    ]);
+  };
+
   const render = () => {
     if (sorting) return;
     const st = S.settings;
     const sets = tabSets();
     const pool = wheelStacks() ? wheelPool() : null;
-    const now = sets.map((s) => `${s.id}:${s.name}:${st.activeSets.includes(s.id)}:${pool?.includes(s.id) ?? ''}`).join('|');
+    const picks = pickedStacks();
+    const now = sets.map((s) => `${s.id}:${s.name}:${st.activeSets.includes(s.id)}:${pool?.includes(s.id) ?? ''}:${picks.includes(s.id)}`).join('|');
     if (now === sig) return;
     sig = now;
     host.replaceChildren(
@@ -353,8 +374,16 @@ function buildDocTabs(host: HTMLElement): void {
         const tip = pool
           ? `${set.name}: ${shown ? 'shown' : waiting ? 'one of the stacks the wheel flips through – click to go to it' : 'not one of the stacks the wheel flips through – click to add it'}`
           : `${set.name}: ${shown ? 'shown – click to hide' : 'hidden – click to show'}`;
-        const tab = el('button', { type: 'button', class: 'dtab' + (shown ? ' on' : '') + (waiting ? ' pool' : ''), 'data-set': set.id, 'aria-pressed': String(shown), title: `${tip}. Drag to change the order of the tabs.`,
-          onclick: () => { if (!wasDragged) toggleSet(set.id); } },
+        const tab = el('button', { type: 'button', class: 'dtab' + (shown ? ' on' : '') + (waiting ? ' pool' : '') + (picks.includes(set.id) ? ' sel' : ''), 'data-set': set.id, 'aria-pressed': String(shown), title: `${tip}. Drag to change the order of the tabs. Ctrl+click picks stacks, right-click discards their drawings.`,
+          onclick: (e: MouseEvent) => {
+            if (wasDragged) return;
+            if (e.ctrlKey || e.metaKey || e.shiftKey) togglePickedStack(set.id); // picked for the right-click menu
+            else toggleSet(set.id);
+          },
+          oncontextmenu: (e: MouseEvent) => {
+            e.preventDefault();
+            tabMenu(tab, set.id, set.name);
+          } },
           el('span', { class: 'dot' }), set.name);
         tab.addEventListener('pointerdown', (e) => startDrag(e, tab));
         return tab;

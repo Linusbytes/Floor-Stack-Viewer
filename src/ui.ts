@@ -13,6 +13,7 @@ import { toolStatus } from './markup/tools.ts';
 import { bbox } from './markup/model.ts';
 import { selectedMarkups } from './markup/store.ts';
 import { autoAlign, snapAlign } from './align/auto.ts';
+import { discardDrawings } from './local/discard.ts';
 import { localRecords, removeLocalSheet } from './local/project.ts';
 import { addDrawings } from './local/upload.ts';
 import { importMarkups } from './markup/io.ts';
@@ -632,26 +633,59 @@ function numIn(value: number, digits: number, step: number, set: (v: number) => 
 }
 
 // ---------------------------------------------------------------- drawings added in this browser
+/** Drawings ticked in the list, for discarding them together. */
+const dwgTicked = new Set<string>();
+
 function renderDrawings(): HTMLElement {
   const recs = localRecords();
   const order = new Map(S.levels.map((l, i) => [l, i]));
   recs.sort((a, b) => (order.get(b.sheet.level) ?? 0) - (order.get(a.sheet.level) ?? 0));
+  for (const id of [...dwgTicked]) if (!recs.some((r) => r.sheet.id === id)) dwgTicked.delete(id);
+  const ticked = () => recs.filter((r) => dwgTicked.has(r.sheet.id)).map((r) => r.sheet.id);
+  const boxes: HTMLInputElement[] = [];
+  const all = h('input', { type: 'checkbox', title: 'Tick every drawing', 'aria-label': 'Tick every drawing' });
+  const some = btn('Discard ticked', () => void discardDrawings(ticked(), 'the ticked drawings'), { title: 'Removes the ticked drawings from this browser' });
+  const sync = () => {
+    const n = ticked().length;
+    all.checked = n > 0 && n === recs.length;
+    all.indeterminate = n > 0 && n < recs.length;
+    some.disabled = !n;
+    some.textContent = n ? `Discard ticked (${n})` : 'Discard ticked';
+  };
+  all.addEventListener('change', () => {
+    for (const r of recs) all.checked ? dwgTicked.add(r.sheet.id) : dwgTicked.delete(r.sheet.id);
+    boxes.forEach((b) => (b.checked = all.checked));
+    sync();
+  });
+  const rows = recs.map((r) => {
+    const box = h('input', {
+      type: 'checkbox', checked: dwgTicked.has(r.sheet.id), 'aria-label': `Tick ${r.sheet.id}`, title: 'Tick to discard several at once',
+      onclick: (e: Event) => e.stopPropagation(),
+      onchange: () => { box.checked ? dwgTicked.add(r.sheet.id) : dwgTicked.delete(r.sheet.id); sync(); },
+    });
+    boxes.push(box);
+    return h('tr', { onclick: () => { A.setFocus(S.levels.indexOf(r.sheet.level)); } },
+      h('td', null, box),
+      h('td', null, r.sheet.level), h('td', { title: r.sheet.source + (r.replaces ? ' – stands in for the project’s own sheet' : '') }, r.sheet.id, r.replaces ? h('span', { class: 'dim' }, ' ⟳') : null),
+      h('td', { class: 'dim' }, S.project.sets.find((s) => s.id === r.sheet.set)?.name ?? r.sheet.set),
+      h('td', null, h('button', { class: 'btn mini', title: r.replaces ? 'Remove this file: the project’s own sheet comes back' : 'Remove this drawing from the stack', onclick: (e: Event) => { e.stopPropagation(); if (confirm(`Remove ${r.sheet.id} (${r.sheet.source})?`)) removeLocalSheet(r.sheet.id); } }, '✕')));
+  });
+  sync();
   return h(
     'details',
     { id: 'p-drawings', open: recs.length > 0 },
-    h('summary', null, 'Drawings'),
+    h('summary', null, recs.length ? `Drawings (${recs.length})` : 'Drawings'),
     recs.length
-      ? h('table', { class: 'sheets dwg' }, h('tbody', null, ...recs.map((r) =>
-          h('tr', { onclick: () => { A.setFocus(S.levels.indexOf(r.sheet.level)); } },
-            h('td', null, r.sheet.level), h('td', { title: r.sheet.source + (r.replaces ? ' – stands in for the project’s own sheet' : '') }, r.sheet.id, r.replaces ? h('span', { class: 'dim' }, ' ⟳') : null),
-            h('td', { class: 'dim' }, S.project.sets.find((s) => s.id === r.sheet.set)?.name ?? r.sheet.set),
-            h('td', null, h('button', { class: 'btn mini', title: r.replaces ? 'Remove this file: the project’s own sheet comes back' : 'Remove this drawing from the stack', onclick: (e: Event) => { e.stopPropagation(); if (confirm(`Remove ${r.sheet.id} (${r.sheet.source})?`)) removeLocalSheet(r.sheet.id); } }, '✕'))))))
+      ? h('table', { class: 'sheets dwg' },
+          h('thead', null, h('tr', null, h('th', null, all), h('th', { colspan: 4, class: 'dim' }, 'tick to discard several'))),
+          h('tbody', null, ...rows))
       : h('p', { class: 'hint' }, 'Add your own PDFs or pictures of drawings: they are placed on their level and aligned automatically. They stay in this browser.'),
     h('div', { class: 'buttons' },
-      btn('Add drawings…', () => void addDrawings(undefined, { asComments: (fs) => void importMarkups(fs) }), { title: 'PDFs or pictures (Ctrl+O), or drop them on the plan' })),
+      btn('Add drawings…', () => void addDrawings(undefined, { asComments: (fs) => void importMarkups(fs) }), { title: 'PDFs or pictures (Ctrl+O), or drop them on the plan' }),
+      recs.length ? some : null,
+      recs.length ? btn(`Discard all (${recs.length})`, () => void discardDrawings(recs.map((r) => r.sheet.id), 'every drawing added in this browser'), { title: 'Removes every drawing added in this browser, at once' }) : null),
   );
 }
-
 // ---------------------------------------------------------------- status
 // The bar shows only what is not already on a control: the level and the zoom have their own boxes at the
 // right, so they are not repeated as text. Sheet size and cursor position are in millimetres on the sheet,

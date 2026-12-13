@@ -197,6 +197,8 @@ body[data-ribbon-peek] #ribbon-body { grid-area: auto; position: absolute; z-ind
 .dtab.on .dot { background: var(--accent-brand); border-color: var(--accent-brand); }
 .dtab:hover { opacity: 1; }
 .dtab.add { padding: 0 8px; font-weight: 700; }
+/* picked with Ctrl+click, for the right-click menu (discard the drawings of the picked stacks) */
+.dtab.sel { outline: 2px solid var(--accent-focus); outline-offset: -2px; opacity: 1; }
 /* the wheel flips between stacks: a stack waiting its turn */
 .dtab.pool .dot { border-style: dashed; border-color: var(--accent-brand); }
 /* a tab dragged along the row: it follows the pointer, the others slide out of its way, and it slides into the gap */

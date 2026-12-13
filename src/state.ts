@@ -433,10 +433,10 @@ export function referenceId(): string {
   const ref = S.alignment.reference;
   if (ref && sheetById(ref)) return ref;
   // default: the middle level of the first sheet set
-  const set = S.project.sets[0].id;
+  const set = S.project.sets[0]?.id;
   const mid = S.levels[Math.floor(S.levels.length / 2)];
   const sheet = S.project.sheets.find((s) => s.set === set && s.level === mid) ?? S.project.sheets[0];
-  return sheet.id;
+  return sheet?.id ?? ''; // no sheet at all: every drawing was just discarded and the start screen is on its way
 }
 
 export function pointsOf(id: string): (Pt | null)[] {

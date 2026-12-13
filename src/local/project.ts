@@ -241,47 +241,63 @@ export function clearPendingComments(id: string): void {
 
 /** Removes an uploaded drawing; the project's own sheet it stood in for comes back. */
 export function removeLocalSheet(id: string): void {
-  const rec = records.get(id);
-  if (!rec) return;
+  void removeLocalSheets([id]);
+}
+
+/**
+ * Removes uploaded drawings, any number at once: the panes and the plan are redrawn once, and the promise is
+ * kept when the browser's store has let go of them (so the page can be reloaded straight after).
+ */
+export async function removeLocalSheets(ids: string[]): Promise<number> {
   const project = S.project;
-  forgetPictures(id);
-  dropLocal(id);
-  records.delete(id);
-  void idb.del('sheets', keyOf(project.name, id)).catch(() => {});
-  // the file itself goes when no other sheet (any stack) uses it
-  void idb
-    .all<LocalRecord>('sheets', '')
-    .then((all) => (all.some((r) => r.fileKey === rec.fileKey) ? undefined : idb.del('files', rec.fileKey)))
-    .catch(() => {});
+  const gone: LocalRecord[] = [];
   withLevelNames(() => {
-    const at = project.sheets.findIndex((s) => s.id === id);
-    if (at >= 0) project.sheets.splice(at, 1);
-    const orig = replaced.get(id);
-    if (orig) {
-      project.sheets.push(orig);
-      replaced.delete(id);
-    } else {
-      delete S.alignment.sheets[id];
-      if (S.alignment.reference === id) S.alignment.reference = null;
-      if (S.alignCompare === id) S.alignCompare = null;
-    }
-    // a set or level that only uploads used goes with its last sheet (never the last one of the project)
-    const set = rec.sheet.set;
-    if (ownSets.has(set) && !project.sheets.some((s) => s.set === set) && project.sets.length > 1) {
-      project.sets.splice(project.sets.findIndex((s) => s.id === set), 1);
-      ownSets.delete(set);
-      S.settings.activeSets = S.settings.activeSets.filter((s) => s !== set);
-      if (!S.settings.activeSets.length) S.settings.activeSets = [project.sets[0].id];
-    }
-    const lv = rec.sheet.level;
-    if (ownLevels.has(lv) && !project.sheets.some((s) => s.level === lv) && project.levels.length > 1) {
-      project.levels.splice(project.levels.indexOf(lv), 1);
-      ownLevels.delete(lv);
+    for (const id of ids) {
+      const rec = records.get(id);
+      if (!rec) continue;
+      gone.push(rec);
+      forgetPictures(id);
+      dropLocal(id);
+      records.delete(id);
+      const at = project.sheets.findIndex((s) => s.id === id);
+      if (at >= 0) project.sheets.splice(at, 1);
+      const orig = replaced.get(id);
+      if (orig) {
+        project.sheets.push(orig);
+        replaced.delete(id);
+      } else {
+        delete S.alignment.sheets[id];
+        if (S.alignment.reference === id) S.alignment.reference = null;
+        if (S.alignCompare === id) S.alignCompare = null;
+      }
+      // a set or level that only uploads used goes with its last sheet (never the last one of the project)
+      const set = rec.sheet.set;
+      if (ownSets.has(set) && !project.sheets.some((s) => s.set === set) && project.sets.length > 1) {
+        project.sets.splice(project.sets.findIndex((s) => s.id === set), 1);
+        ownSets.delete(set);
+        S.settings.activeSets = S.settings.activeSets.filter((s) => s !== set);
+        if (!S.settings.activeSets.length) S.settings.activeSets = [project.sets[0].id];
+      }
+      const lv = rec.sheet.level;
+      if (ownLevels.has(lv) && !project.sheets.some((s) => s.level === lv) && project.levels.length > 1) {
+        project.levels.splice(project.levels.indexOf(lv), 1);
+        ownLevels.delete(lv);
+      }
+      if (S.alignSheet === id) S.alignSheet = null;
     }
   });
-  if (S.alignSheet === id) S.alignSheet = null;
+  if (!gone.length) return 0;
   saveAlignmentLocal();
   resetSearchIndex();
   saveSettings();
   emit('panels', 'rail', 'render', 'status', 'align');
+  try {
+    await Promise.all(gone.map((rec) => idb.del('sheets', keyOf(project.name, rec.sheet.id))));
+    // a file itself goes when no other sheet (any stack) uses it
+    const left = new Set((await idb.all<LocalRecord>('sheets', '')).map((r) => r.fileKey));
+    await Promise.all([...new Set(gone.map((r) => r.fileKey))].filter((k) => !left.has(k)).map((k) => idb.del('files', k)));
+  } catch {
+    /* the store is unavailable: the drawings are gone from this session all the same */
+  }
+  return gone.length;
 }

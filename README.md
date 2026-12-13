@@ -208,6 +208,13 @@ pictures at any time, onto a stack that is already open. The dialog asks how eac
 - **Place by two points**: opens alignment mode on the new sheet.
 - **Leave as it is**.
 
+**Discarding added drawings.** One at a time with the ✕ of its row under *Drawings* in the side pane;
+several by ticking their rows and *Discard ticked*; all with *Discard all* there or under *File*.
+From the stack tabs: right-click a tab to discard the drawings of that stack, of the stacks picked
+with Ctrl+click, or all of them. Each asks once. Only drawings added in the browser can be discarded
+(the sheets that come with the viewer can be hidden); with none left the viewer returns to its start
+screen. The files on the computer are never touched.
+
 **Comments inside an added PDF.** Shapes, text and measurements saved in the PDF by PDF-XChange
 Editor, Acrobat or this viewer are not left in the picture of the drawing: the drawing is drawn from
 a copy of the file without them, and they become markups on that sheet, which can be selected,
