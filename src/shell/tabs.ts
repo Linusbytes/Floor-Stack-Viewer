@@ -13,6 +13,7 @@ import * as Notes from '../notes.ts';
 import { flipBack } from '../orient.ts';
 import { showTab } from '../sideTabs.ts';
 import { snapshot } from '../snapshot.ts';
+import { quickPair, stackPair, toggleWheelStacks, wheelStacks } from '../stacks.ts';
 import { S, emit, saveSettings } from '../state.ts';
 import { V, toggle3d } from '../view3d.ts';
 import type { Fam } from './icons.ts';
@@ -129,7 +130,10 @@ export function registerTabs(): void {
           small('circle-dashed', 'Lens', () => toggleLens('lens'), { ...nav, on: () => st().lens === 'lens', key: 'L', tip: 'Spyglass at the cursor showing another level alone. Shift+L flips below / above, Alt+wheel resizes' })),
         col(
           small('square-split-horizontal', 'Swipe', () => toggleLens('swipe'), { ...nav, on: () => st().lens === 'swipe', key: 'Y', tip: 'A draggable divider: focus level left, another level right' }),
-          small('box', '3D View', toggle3d, { ...nav, on: () => V.on, key: 'V', tip: 'Exploded view of the levels' }))),
+          small('box', '3D View', toggle3d, { ...nav, on: () => V.on, key: 'V', tip: 'Exploded view of the levels' })),
+        col(
+          small('columns-2', 'Stack | Stack', quickPair, { ...nav, on: () => !!stackPair(), tip: 'Before and after: the two stacks that are shown are set against each other by Swipe, Lens and Compare, on the same floor. For several stacks on a side, tick Left and Right under Layers. Shift+Y swaps the sides' }),
+          small('arrow-left-right', 'Wheel: Stacks', toggleWheelStacks, { ...nav, on: wheelStacks, key: '`', tip: 'The wheel flips between the stacks that are shown, one at a time, instead of changing floor. PgUp / PgDn still change floor' }))),
       group('Register',
         col(
           small('upload', 'Import…', () => void A.importRegister(), { fam: 'manage', tip: 'Load a CSV or XLSX riser register' }),

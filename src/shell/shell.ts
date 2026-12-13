@@ -14,6 +14,7 @@ import { addDrawings } from '../local/upload.ts';
 import { openSearch } from '../search/searchUi.ts';
 import { currentTab, showTab, type Tab } from '../sideTabs.ts';
 import { snapshot } from '../snapshot.ts';
+import { poolToggle, setTabOrder, tabSets, wheelPool, wheelStacks } from '../stacks.ts';
 import { S, emit, on, saveSettings, store } from '../state.ts';
 import { icon } from './icons.ts';
 import { inTutorial, openTutorial } from '../tutorial/entry.ts';
@@ -41,6 +42,7 @@ export function undoSmart(redo = false): void {
 }
 
 export function toggleSet(id: string): void {
+  if (wheelStacks()) return poolToggle(id); // the wheel flips between stacks: a tab joins / leaves them, or is gone to
   const st = S.settings;
   const on = !st.activeSets.includes(id);
   st.activeSets = S.project.sets.map((s) => s.id).filter((x) => (x === id ? on : st.activeSets.includes(x)));
@@ -267,16 +269,92 @@ function buildTitleBar(host: HTMLElement): void {
 // ---------------------------------------------------------------- sheet-set tabs over the plan
 function buildDocTabs(host: HTMLElement): void {
   let sig = '';
+  let sorting = false; // a tab is being dragged: the row is not rebuilt under it
+  let wasDragged = false; // the click that ends a drag does not toggle the stack
+  const GAP = 1; // CSS gap of #doctabs
+
+  /**
+   * Dragging a tab along the row: the tab follows the pointer, the tabs it passes slide out of its way, and on
+   * release it slides into the gap. Only transforms move, so nothing is laid out again until the order is saved.
+   */
+  const startDrag = (down: PointerEvent, tab: HTMLElement) => {
+    if (down.button !== 0) return;
+    const tabs = [...host.querySelectorAll<HTMLElement>('.dtab[data-set]')];
+    const i = tabs.indexOf(tab);
+    if (i < 0 || tabs.length < 2) return;
+    let rects: DOMRect[] | null = null;
+    let to = i;
+    const move = (e: PointerEvent) => {
+      let dx = e.clientX - down.clientX;
+      if (!rects) {
+        if (Math.abs(dx) < 5) return; // still a click
+        rects = tabs.map((t) => t.getBoundingClientRect());
+        sorting = true;
+        tab.setPointerCapture(down.pointerId);
+        host.classList.add('sorting');
+        tab.classList.add('drag');
+      }
+      const me = rects[i];
+      dx = Math.max(rects[0].left - me.left, Math.min(rects[rects.length - 1].right - me.right, dx));
+      tab.style.transform = `translateX(${dx}px)`;
+      to = i;
+      tabs.forEach((t, j) => {
+        if (j === i) return;
+        const mid = rects![j].left + rects![j].width / 2;
+        const shift = j < i ? (me.left + dx < mid ? 1 : 0) : me.right + dx > mid ? -1 : 0;
+        to -= shift;
+        t.style.transform = shift ? `translateX(${shift * (me.width + GAP)}px)` : '';
+      });
+    };
+    const up = () => {
+      tab.removeEventListener('pointermove', move);
+      tab.removeEventListener('pointerup', up);
+      tab.removeEventListener('pointercancel', up);
+      if (!rects) return;
+      wasDragged = true;
+      setTimeout(() => (wasDragged = false), 60);
+      const order = tabs.filter((_, j) => j !== i);
+      order.splice(to, 0, tab);
+      // where its slot begins: the widths of the tabs now before it
+      const left = order.slice(0, to).reduce((x, t) => x + rects![tabs.indexOf(t)].width + GAP, rects[0].left);
+      tab.classList.add('settle');
+      tab.style.transform = `translateX(${left - rects[i].left}px)`;
+      const done = () => {
+        if (!sorting) return;
+        sorting = false;
+        host.classList.remove('sorting');
+        sig = '';
+        setTabOrder(order.map((t) => t.dataset.set!)); // rebuilds the row in the new order, without transforms
+        render();
+      };
+      tab.addEventListener('transitionend', done, { once: true });
+      setTimeout(done, 260);
+    };
+    tab.addEventListener('pointermove', move);
+    tab.addEventListener('pointerup', up);
+    tab.addEventListener('pointercancel', up);
+  };
+
   const render = () => {
+    if (sorting) return;
     const st = S.settings;
-    const now = S.project.sets.map((s) => `${s.id}:${s.name}:${st.activeSets.includes(s.id)}`).join('|');
+    const sets = tabSets();
+    const pool = wheelStacks() ? wheelPool() : null;
+    const now = sets.map((s) => `${s.id}:${s.name}:${st.activeSets.includes(s.id)}:${pool?.includes(s.id) ?? ''}`).join('|');
     if (now === sig) return;
     sig = now;
     host.replaceChildren(
-      ...S.project.sets.map((set) => {
+      ...sets.map((set) => {
         const shown = st.activeSets.includes(set.id);
-        return el('button', { type: 'button', class: 'dtab' + (shown ? ' on' : ''), 'aria-pressed': String(shown), title: `${set.name}: ${shown ? 'shown – click to hide' : 'hidden – click to show'}`, onclick: () => toggleSet(set.id) },
+        const waiting = !!pool?.includes(set.id) && !shown;
+        const tip = pool
+          ? `${set.name}: ${shown ? 'shown' : waiting ? 'one of the stacks the wheel flips through – click to go to it' : 'not one of the stacks the wheel flips through – click to add it'}`
+          : `${set.name}: ${shown ? 'shown – click to hide' : 'hidden – click to show'}`;
+        const tab = el('button', { type: 'button', class: 'dtab' + (shown ? ' on' : '') + (waiting ? ' pool' : ''), 'data-set': set.id, 'aria-pressed': String(shown), title: `${tip}. Drag to change the order of the tabs.`,
+          onclick: () => { if (!wasDragged) toggleSet(set.id); } },
           el('span', { class: 'dot' }), set.name);
+        tab.addEventListener('pointerdown', (e) => startDrag(e, tab));
+        return tab;
       }),
       el('button', { type: 'button', class: 'dtab add', title: 'Add drawings: PDFs or pictures (Ctrl+O), or drop them on the plan', 'aria-label': 'Add drawings', onclick: addDwg }, '+'),
     );

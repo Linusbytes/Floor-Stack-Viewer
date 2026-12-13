@@ -35,6 +35,15 @@ export interface Settings {
   lens: 'off' | 'lens' | 'swipe';
   /** which level the lens shows, relative to the focus level (-1 = the level below) */
   lensOffset: number;
+  /** layers (sheet sets) left out inside the lens / right of the swipe divider; with any, the lens compares layers instead of levels */
+  lensSets: string[];
+  /** two stacks (sheet sets) set against each other by swipe, lens and compare: [left / outside / red, right / inside / blue] (stacks.ts) */
+  lensPair: [string[], string[]] | null;
+  /** the wheel flips between stacks instead of changing floor, through wheelPool (stacks.ts) */
+  wheelStacks: boolean;
+  wheelPool: string[];
+  /** order of the stack tabs over the plan (set ids) */
+  tabOrder: string[];
   /** lens radius, CSS px */
   lensRadius: number;
   /** swipe divider position, 0..1 of the plan width */
@@ -245,6 +254,11 @@ export function defaultSettings(p: Project): Settings {
     diffWith: null,
     lens: 'off',
     lensOffset: -1,
+    lensSets: [],
+    lensPair: null,
+    wheelStacks: false,
+    wheelPool: [],
+    tabOrder: [],
     lensRadius: 150,
     swipe: 0.5,
     crosshair: false,

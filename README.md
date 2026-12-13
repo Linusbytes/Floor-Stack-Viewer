@@ -79,6 +79,7 @@ A light theme is the default; *View › Dark Theme* switches. Icons are from
 | `B` | Bookmark the current view (level, pan/zoom, sheet sets, optionally ghost depth/opacity). Click a bookmark in the *Bookmarks* panel to return to it |
 | `C` | Comment: the next click pins a note to that point on the focus level. Hover a pin to read it, click it to edit; the *Comments* panel lists, resolves and deletes them |
 | `P` | Export the current view as a one-page A3 PDF (the *PNG* button exports an image) |
+| ◐ in the Layers list | Compare layers with the lens / swipe: with two or more layers shown, mark the layers to leave out. Outside the circle / left of the divider shows every layer; inside / right shows the plan without the marked ones. Shift+L / Shift+S swaps the two groups; Clear goes back to comparing levels |
 | Esc | Leave 3D, deselect, lens/swipe off, unpin/hide the crosshair, then leave the current mode |
 | Shift+C, Shift+I, Shift+P, Ctrl+F | Comment list, issue register, properties of the selected markup, find |
 | Ctrl+F1 | Collapse / expand the ribbon |
@@ -281,6 +282,37 @@ by giving its path and page numbers), then run `build-tiles.bat`. Only changed s
 `npm run inspect -- <folder>` lists the pages, sizes and titles of PDFs.
 
 `build-tiles.bat` re-runs the automatic alignment afterwards, so a replaced PDF is re-aligned.
+
+**A layout plotted "fit to page"** (a small page at no drawing scale, such as the *after removal*
+layouts of the third stack) is given `"from"` (the PDF as issued) and `"fitTo"` (the project sheet of
+the same level) in `project.config.json`. `node tools/place-layouts.mjs` then fits it to that sheet
+from the labels and line ends the two share, and writes a 1:150 copy to the sheet's `"pdf"` path:
+same vectors, pen widths as plotted, building in the same place as on the `fitTo` sheet. Run it
+before `build-tiles.bat` whenever one of those PDFs is replaced. The aligner gives such a sheet the
+transform of its `fitTo` sheet and reports its own vote as a check.
+
+### Before and after: one stack against another
+
+For two drawings of the same floor (for example a floor as built and the same floor after the
+removals), three things work on stacks instead of floors (`src/stacks.ts`):
+
+- **Stack | Stack** (Stack tab, or *Compare two stacks* under Layers): the two stacks picked are
+  set against each other. *Swipe* (Y) shows the first alone left of the divider and the second
+  alone right of it; *Lens* (L) shows the second inside the circle; *Compare* (D) draws the first
+  red, the second blue and what both have dark. Shift+Y or Shift+L swaps the sides. Changing floor
+  keeps the pair. Under Layers each stack has a **Left** and a **Right** tick, so a side can hold
+  several stacks (AC + MV against the layout after the removals) and a stack can be on both sides
+  (it then reads dark in Compare).
+- **Wheel: Stacks** (Stack tab, or the `` ` `` key): the wheel flips between the stacks that were
+  shown, one at a time, in the order of their tabs, instead of changing floor (PgUp / PgDn and the
+  wheel over the level rail still change floor). A tab click goes to that stack, or adds / removes
+  it. The other stacks of the floor are fetched ahead, so a flip is drawn in the next frame.
+  `` ` `` again shows them together as before.
+- **Tab order**: drag a stack tab along the row; the others slide out of its way and it slides
+  into place. The order is remembered and is the order the wheel goes through.
+
+**Preset stacks.** Where the viewer starts empty, the start screen has *Open the preset stacks*,
+which opens the shipped project as it is (`?project=./sample/`, which can be bookmarked).
 
 ## Hosting on GitHub Pages or any static server
 

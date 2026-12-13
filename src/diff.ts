@@ -2,6 +2,7 @@
 // complementary colour, multiplied onto white. Linework that is the same on
 // both floors turns dark; whatever only one floor has keeps its colour.
 import { diffWeights } from './aidmath.ts';
+import { sideName, stackPair } from './stacks.ts';
 import { S, emit, saveSettings, sheetsAt, toast } from './state.ts';
 import type { SheetInfo } from './types.ts';
 
@@ -27,7 +28,9 @@ export function toggleDiff(): void {
   S.settings.diff = !S.settings.diff;
   saveSettings();
   emit('render', 'rail', 'status');
-  if (S.settings.diff) {
+  const pair = stackPair();
+  if (S.settings.diff && pair) toast(`Compare: ${sideName(pair[0])} red, ${sideName(pair[1])} blue, the same on both dark`);
+  else if (S.settings.diff) {
     const o = diffOther();
     toast(o < 0 ? `Diff view: ${S.levels[S.focus]} has no level ${S.settings.diffDir < 0 ? 'below' : 'above'}` : `Diff view: ${S.levels[S.focus]} against ${S.levels[o]}`);
   } else toast('Diff view off');
@@ -70,6 +73,18 @@ export function diffInkFilter(): string {
 export function drawDiff(ctx: CanvasRenderingContext2D, layer: LayerFn): void {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalCompositeOperation = 'multiply';
+  const pair = stackPair();
+  if (pair) {
+    // two stacks of the same floor: one red, the other blue
+    for (const sheet of sheetsAt(Math.round(S.focusPos))) {
+      for (const side of [0, 1]) {
+        if (!pair[side].includes(sheet.set)) continue;
+        const canvas = layer(sheet, side ? DIFF_OTHER : DIFF_FOCUS, side ? '|diffB' : '|diffA');
+        if (canvas) ctx.drawImage(canvas, 0, 0);
+      }
+    }
+    return;
+  }
   for (const w of diffWeights(S.focusPos, S.settings.diffDir, S.levels.length)) {
     for (const sheet of sheetsAt(w.level)) {
       for (const [alpha, tint, tag] of [[w.a, DIFF_FOCUS, '|diffA'], [w.b, DIFF_OTHER, '|diffB']] as const) {

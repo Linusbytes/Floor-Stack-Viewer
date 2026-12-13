@@ -440,7 +440,18 @@ table.dwg td:last-child { width: 28px; text-align: right; }
 
 /* Layers of the floor in focus (ui.ts renderLayers) */
 .ly-list { display: flex; flex-direction: column; gap: 2px; }
-.ly-row { display: grid; grid-template-columns: 12px 16px minmax(70px, 1fr) 64px 32px 20px 20px; gap: 4px; align-items: center; border-top: 2px solid transparent; }
+.ly-cmp { margin-top: 4px; }
+.ly-foot.ly-pair { flex-direction: column; align-items: stretch; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border-group, #d0d0d0); }
+.ly-pair-t { font-size: 11px; font-weight: 600; text-align: left; }
+.ly-pair-g { display: grid; grid-template-columns: 34px 34px minmax(0, 1fr); align-items: center; row-gap: 2px; justify-items: center; }
+.ly-pair-h { font-size: 10px; color: var(--dim); }
+.ly-pair-n { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ly-pair-n.off { opacity: 0.55; }
+.ly-pair .ly-cmp-b { justify-content: flex-start; flex-wrap: wrap; }
+.ly-cmp-t { font-size: 11px; color: var(--dim); }
+.ly-cmp-b { display: inline-flex; gap: 4px; }
+.pb.ly-b.on { font-size: 11px; }
+.ly-row { display: grid; grid-template-columns: 12px 16px minmax(70px, 1fr) 64px 32px 20px 20px 20px; gap: 4px; align-items: center; border-top: 2px solid transparent; }
 .ly-row.drop { border-top-color: var(--accent); }
 .ly-row.off .ly-name, .ly-row.off .ly-pct { color: var(--dim); }
 .ly-row.none .ly-name { font-style: italic; }

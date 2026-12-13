@@ -6,6 +6,7 @@ import { canvasBox } from './canvasBox.ts';
 import { X, crosshairStatus, escapeCrosshair, pinCrosshair, toggleCrosshair, unpinCrosshair } from './crosshair.ts';
 import { DIFF_FOCUS, DIFF_OTHER, diffActive, diffOther, setDiffDir, setDiffWith, toggleDiff } from './diff.ts';
 import { lensStatus, toggleLens } from './lens.ts';
+import { sideName, stackPair, stackStatus } from './stacks.ts';
 import { S, emit, on, saveSettings, toast } from './state.ts';
 import type { Pt } from './types.ts';
 import { GAP_MAX, GAP_MIN, TILT_MAX, TILT_MIN, V, bindView3d, exit3d, key3d, onCamera, reset3d, status3d, toggle3d } from './view3d.ts';
@@ -92,6 +93,15 @@ function refresh(): void {
         el('button', { class: 'btn', onclick: () => exit3d(), title: 'Back to the flat view (V or Esc)' }, 'Flat view')),
       el('p', { class: 'hint' }, 'Drag rotates and tilts, Shift+drag pans, Ctrl+wheel zooms, wheel changes level. Click a level to open it flat.'),
     );
+  } else if (diff && stackPair()) {
+    const [a, b] = stackPair()!;
+    const sw = (c: string) => el('span', { class: 'sw', style: `background:${c}` });
+    overlay.replaceChildren(
+      el('b', {}, `Compare two stacks · ${S.levels[S.focus]}`),
+      el('div', { class: 'key' }, sw(DIFF_FOCUS), `only on ${sideName(a)}`),
+      el('div', { class: 'key' }, sw(DIFF_OTHER), `only on ${sideName(b)}`),
+      el('div', { class: 'key' }, sw('#1d1d1d'), 'same on both'),
+    );
   } else if (diff) {
     const o = diffOther();
     const side = st.diffWith != null ? 'fixed' : st.diffDir < 0 ? 'below' : 'above';
@@ -153,11 +163,15 @@ export function aidStatus(): string[] {
   const three = status3d();
   if (three) return [three];
   const out: string[] = [];
+  const stacks = stackStatus();
+  if (stacks) out.push(stacks);
   const lens = lensStatus();
   if (lens) out.push(lens);
   const c = crosshairStatus();
   if (c) out.push(c);
-  if (diffActive()) {
+  const pair = diffActive() ? stackPair() : null;
+  if (pair) out.push(`DIFF: ${sideName(pair[0])} red · ${sideName(pair[1])} blue`);
+  else if (diffActive()) {
     const o = diffOther();
     out.push(o < 0 ? 'DIFF: no neighbour level' : `DIFF: ${S.levels[S.focus]} red · ${S.levels[o]} blue`);
   }

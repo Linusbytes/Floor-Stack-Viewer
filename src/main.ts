@@ -52,12 +52,13 @@ import { localLog } from './local/localsheets.ts';
 import { prefetchSheetFrame, snapSheetFrame } from './markup/snap.ts';
 import { apply, invert } from './affine.ts';
 import { compareId } from './state.ts';
+import { cycleStack, stackKey, wheelStacks } from './stacks.ts';
 import { applySavedTheme, initShell, initStartShell, refreshNow, showRibbonTab } from './shell/shell.ts';
 import { registerTabs } from './shell/tabs.ts';
 import { registerMarkupTabs } from './shell/markupTabs.ts';
 import { initProps, renderProps } from './shell/propsPane.ts';
 import { initPaneHead } from './shell/paneHead.ts';
-import { TUTORIAL_NAME, sampleBases, appMode, inTutorial, offerTutorial, sampleBase, startTutorial } from './tutorial/entry.ts';
+import { TUTORIAL_NAME, sampleBases, appMode, inTutorial, offerPreset, offerTutorial, sampleBase, startTutorial } from './tutorial/entry.ts';
 
 interface Local {
   base: string;
@@ -336,7 +337,7 @@ function startScreen(note: string, offer = true): void {
   S.alignment = A.parseAlignment(null); // no sheets yet: the Add drawings dialog reads the reference sheet from it
   initStartShell(note); // title bar and a drop target; there is nothing yet for the ribbon to act on
   const stage = document.getElementById('stage')!;
-  if (offer) void offerTutorial(stage.querySelector<HTMLElement>('.start-hint')); // a link to the tutorial, when its sample is on this server
+  if (offer) void offerPreset(stage.querySelector<HTMLElement>('.start-hint')).then(() => offerTutorial(stage.querySelector<HTMLElement>('.start-hint'))); // a link to the tutorial, when its sample is on this server
   const go = (files?: File[]) => void addDrawings(files, { standalone: true });
   stage.style.cursor = 'pointer';
   stage.addEventListener('click', (e) => {
@@ -374,10 +375,12 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
         return;
       }
       const sign = S.settings.wheelInverted ? -1 : 1;
+      // wheel mode "stacks" (stacks.ts): a notch flips to the next stack of this floor (down: the tab to the right)
+      const step = (d: number) => (wheelStacks() ? cycleStack(d) : A.stepLevel(d * sign));
       if (Math.abs(dy) >= 50) {
         // a mouse wheel notch: exactly one level
         acc = 0;
-        A.stepLevel(Math.sign(dy) * sign);
+        step(Math.sign(dy));
         return;
       }
       // smooth trackpad scrolling: one level per ~60 px of travel
@@ -388,7 +391,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
       while (Math.abs(acc) >= 60) {
         const s = Math.sign(acc);
         acc -= s * 60;
-        A.stepLevel(s * sign);
+        step(s);
       }
     },
     { passive: false },
@@ -651,6 +654,11 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     if (e.altKey) return;
     if (lensKey(k, e)) {
       // L spyglass lens, S swipe
+      e.preventDefault();
+      return;
+    }
+    if (stackKey(k, e)) {
+      // ` : the wheel flips between stacks / changes floor again
       e.preventDefault();
       return;
     }

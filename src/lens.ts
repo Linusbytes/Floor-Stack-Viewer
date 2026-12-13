@@ -3,6 +3,7 @@
 import { canvasBox } from './canvasBox.ts';
 import type { Clip } from './glsheets.ts';
 import { S, emit, levelTint, saveSettings, toast, type Settings } from './state.ts';
+import { sideName, stackPair, swapStackPair } from './stacks.ts';
 import type { Pt } from './types.ts';
 import { view3dOn } from './view3d.ts';
 
@@ -19,6 +20,62 @@ export function lensLevel(): number {
   if (lensMode() === 'off') return -1;
   const i = Math.round(S.focusPos) + S.settings.lensOffset;
   return i >= 0 && i < S.levels.length ? i : -1;
+}
+
+/**
+ * Layers (sheet sets) left out inside the lens / right of the divider. With any, the lens compares layers:
+ * outside, every shown layer; inside, the same picture without these. Needs two or more shown layers, and
+ * at least one stays.
+ */
+export function lensLeftOut(): string[] {
+  if (stackPair()) return []; // two stacks against each other come first (lensSkip)
+  const act = S.settings.activeSets;
+  const out = (S.settings.lensSets ?? []).filter((id) => act.includes(id));
+  return act.length >= 2 && out.length && out.length < act.length ? out : [];
+}
+
+/**
+ * Stacks not drawn outside the lens / left of the divider, and not drawn inside / right. Two stacks against each
+ * other: one alone on each side. Layers left out: everything outside, the same without them inside.
+ */
+export function lensSkip(): { pair: boolean; outside: string[]; inside: string[] } {
+  const p = lensMode() === 'off' ? null : stackPair();
+  if (!p) return { pair: false, outside: [], inside: lensLeftOut() };
+  const all = S.project.sets.map((s) => s.id);
+  return { pair: true, outside: all.filter((id) => !p[0].includes(id)), inside: all.filter((id) => !p[1].includes(id)) };
+}
+
+const setName = (id: string) => S.project.sets.find((s) => s.id === id)?.name ?? id;
+const short = (s: string) => (s.length > 44 ? s.slice(0, 43) + '…' : s);
+/** The shown layers that stay inside the lens while it compares layers. */
+function keptNames(): string {
+  const out = lensLeftOut();
+  return short(S.settings.activeSets.filter((id) => !out.includes(id)).map(setName).join(' + '));
+}
+
+/** Marks a layer as left out inside the lens / right of the divider, or takes the mark off. */
+export function toggleLensSet(id: string): void {
+  const act = S.settings.activeSets;
+  if (act.length < 2 || !act.includes(id)) {
+    toast('Show two or more layers to compare them with the lens or swipe');
+    return;
+  }
+  const cur = lensLeftOut();
+  const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+  if (next.length >= act.length) {
+    toast('One layer has to stay: the lens would be empty');
+    return;
+  }
+  S.settings.lensSets = next;
+  saveSettings();
+  emit('render', 'status', 'panels');
+  if (next.length && S.settings.lens === 'off') toast('Now turn on Lens (L) or Swipe (Y) to compare');
+}
+
+export function clearLensSets(): void {
+  S.settings.lensSets = [];
+  saveSettings();
+  emit('render', 'status', 'panels');
 }
 
 export function lensClip(W: number, H: number, dpr: number): Clip {
@@ -46,8 +103,10 @@ export function drawLensOverlay(ctx: CanvasRenderingContext2D, W: number, H: num
   const m = lensMode();
   if (m === 'off') return;
   const li = lensLevel();
-  const label = li >= 0 ? S.levels[li] : `no level ${S.settings.lensOffset < 0 ? 'below' : 'above'}`;
-  const col = li >= 0 ? levelTint(li) : '#868e96';
+  const pair = stackPair();
+  const layers = !!pair || lensLeftOut().length > 0;
+  const label = pair ? short(sideName(pair[1])) : layers ? keptNames() : li >= 0 ? S.levels[li] : `no level ${S.settings.lensOffset < 0 ? 'below' : 'above'}`;
+  const col = layers ? '#0b6bcb' : li >= 0 ? levelTint(li) : '#868e96';
   ctx.save();
   ctx.globalAlpha = 1;
   if (m === 'lens') {
@@ -90,7 +149,7 @@ export function drawLensOverlay(ctx: CanvasRenderingContext2D, W: number, H: num
       ctx.lineTo(x + dx, H / 2 + 9);
     }
     ctx.stroke();
-    pill(ctx, S.levels[Math.round(S.focusPos)], x - 12, 22, '#212529', 'right');
+    pill(ctx, pair ? short(sideName(pair[0])) : layers ? `all ${S.settings.activeSets.length} layers` : S.levels[Math.round(S.focusPos)], x - 12, 22, '#212529', 'right');
     pill(ctx, label, x + 12, 22, col, 'left');
   }
   ctx.restore();
@@ -103,6 +162,10 @@ export function setLens(mode: LensMode): void {
 }
 
 function describeTarget(): string {
+  const pair = stackPair();
+  if (pair) return `${short(sideName(pair[1]))} (against ${short(sideName(pair[0]))})`;
+  const out = lensLeftOut();
+  if (out.length) return `${keptNames()} only (without ${short(out.map(setName).join(', '))})`;
   const li = lensLevel();
   const dir = S.settings.lensOffset < 0 ? 'below' : 'above';
   return li >= 0
@@ -116,8 +179,9 @@ export function toggleLens(want: 'lens' | 'swipe'): void {
     return;
   }
   setLens(S.settings.lens === want ? 'off' : want);
-  if (S.settings.lens === 'lens') toast(`Lens shows ${describeTarget()}. Shift+L changes the level, Alt+wheel the size.`);
-  else if (S.settings.lens === 'swipe') toast(`Right of the divider: ${describeTarget()}. Drag the divider; Shift+S swaps upper / lower floor.`);
+  const layers = !!stackPair() || lensLeftOut().length > 0;
+  if (S.settings.lens === 'lens') toast(`Lens shows ${describeTarget()}. Shift+L ${layers ? 'swaps the layers' : 'changes the level'}, Alt+wheel the size.`);
+  else if (S.settings.lens === 'swipe') toast(`Right of the divider: ${describeTarget()}. Drag the divider; Shift+S swaps ${layers ? 'the layers' : 'upper / lower floor'}.`);
 }
 
 /** Shift+S while swiping swaps the compared floor (upper / lower), as it always did; otherwise Shift+S is the region snapshot. */
@@ -131,10 +195,17 @@ export function lensKey(k: string, e: KeyboardEvent): boolean {
   if (k !== 'l' && k !== 'y') return false;
   const want = k === 'l' ? 'lens' : 'swipe';
   if (e.shiftKey && S.settings.lens !== 'off') {
-    S.settings.lensOffset = -S.settings.lensOffset;
+    if (swapStackPair()) {
+      toast(`Lens shows ${describeTarget()}`); // two stacks against each other: they change sides
+      return true;
+    }
+    const out = lensLeftOut();
+    // comparing layers: the layers kept and the layers left out change places
+    if (out.length) S.settings.lensSets = S.settings.activeSets.filter((id) => !out.includes(id));
+    else S.settings.lensOffset = -S.settings.lensOffset;
     saveSettings();
     emit('render', 'status', 'panels');
-    toast(`Lens level: ${describeTarget()}`);
+    toast(`Lens shows ${describeTarget()}`);
   } else {
     toggleLens(want);
   }
@@ -151,6 +222,9 @@ export function lensStatus(): string | null {
   const m = lensMode();
   if (m === 'off') return null;
   const li = lensLevel();
+  const pair = stackPair();
+  if (pair) return `${m === 'lens' ? 'LENS' : 'SWIPE'}: ${short(sideName(pair[0]))}  |  ${short(sideName(pair[1]))}`;
+  if (lensLeftOut().length) return `${m === 'lens' ? 'LENS' : 'SWIPE'}: ${keptNames()} only`;
   return `${m === 'lens' ? 'LENS' : 'SWIPE'}: ${li >= 0 ? S.levels[li] : 'no level there'}`;
 }
 

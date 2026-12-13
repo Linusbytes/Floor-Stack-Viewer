@@ -1,5 +1,8 @@
 import * as A from './actions.ts';
 import { aidStatus } from './aids.ts';
+import { toggleDiff } from './diff.ts';
+import { clearLensSets, lensLeftOut, toggleLens, toggleLensSet } from './lens.ts';
+import { chosenPair, clearStackPair, sideName, stackPair, swapStackPair, tabSets, toggleSide } from './stacks.ts';
 import { thinLines } from './lineWeights.ts';
 import { currentTab } from './sideTabs.ts';
 import { notesPanels, statusHint } from './notesUi.ts';
@@ -127,6 +130,7 @@ function fillLayers(): void {
     setOrder(next);
   };
   let dragged: string | null = null;
+  const leftOut = lensLeftOut();
   const rows = order.map((id, i) => {
     const set = S.project.sets.find((s) => s.id === id)!;
     const shown = st.activeSets.includes(id);
@@ -182,6 +186,11 @@ function fillLayers(): void {
       pct,
       h('button', { class: 'pb ly-b', title: 'Move up (towards the top)', 'aria-label': `Move ${set.name} up`, disabled: i === 0, onclick: () => move(id, i - 1) }, '▲'),
       h('button', { class: 'pb ly-b', title: 'Move down', 'aria-label': `Move ${set.name} down`, disabled: i === order.length - 1, onclick: () => move(id, i + 1) }, '▼'),
+      h('button', {
+        class: 'pb ly-b' + (leftOut.includes(id) ? ' on' : ''), disabled: !shown || st.activeSets.length < 2, 'aria-pressed': String(leftOut.includes(id)), 'aria-label': `Leave ${set.name} out inside the lens / swipe`,
+        title: leftOut.includes(id) ? `${set.name} is left out inside the lens / right of the swipe divider. Click to keep it in.` : 'Compare layers: leave this layer out inside the lens / right of the swipe divider',
+        onclick: () => toggleLensSet(id),
+      }, '◐'),
     );
     return row;
   });
@@ -203,9 +212,49 @@ function fillLayers(): void {
             }), `Own order for ${level}`),
           own ? h('button', { class: 'pb', title: 'Every floor takes this order (floors with an order of their own lose it)', onclick: () => { st.layerOrder = { '*': order }; redraw(); } }, 'Use on every floor') : null)
       : null,
+    S.project.sets.length > 1 ? stackPairRow() : null,
+    st.activeSets.length > 1 && !stackPair()
+      ? h('div', { class: 'ly-foot ly-cmp' },
+          h('span', { class: 'ly-cmp-t', title: 'Mark with ◐ the layers to leave out. Lens and Swipe then show every layer outside the circle / left of the divider, and the plan without the marked layers inside / right. Shift+L or Shift+S swaps the two groups.' },
+            leftOut.length ? `Compare: ${leftOut.length} of ${st.activeSets.length} left out` : 'Compare layers: mark ◐, then'),
+          h('span', { class: 'ly-cmp-b' },
+            h('button', { class: 'pb' + (st.lens === 'lens' ? ' on' : ''), title: 'Lens at the cursor (L)', onclick: () => toggleLens('lens') }, 'Lens'),
+            h('button', { class: 'pb' + (st.lens === 'swipe' ? ' on' : ''), title: 'Swipe divider (Y)', onclick: () => toggleLens('swipe') }, 'Swipe'),
+            leftOut.length ? h('button', { class: 'pb', title: 'Take the marks off: Lens and Swipe show another level again', onclick: clearLensSets }, 'Clear') : null))
+      : null,
   ].filter((x): x is HTMLElement => !!x));
 }
 
+/**
+ * Layers pane: stacks against stacks (before | after of the same floor). Each stack can be ticked for the left
+ * side, the right side, both or neither. Swipe, Lens and Compare then show the left stacks alone left of the
+ * divider / outside the lens / in red, and the right stacks alone on the right / inside / in blue.
+ */
+function stackPairRow(): HTMLElement {
+  const st = S.settings;
+  const chosen = chosenPair();
+  const live = stackPair();
+  const tick = (id: string, name: string, side: 0 | 1) =>
+    h('input', {
+      type: 'checkbox', checked: !!chosen?.[side].includes(id), 'aria-label': `${name} on the ${side ? 'right' : 'left'}`,
+      title: side ? `${name}: right of the swipe divider / inside the lens / blue in Compare` : `${name}: left of the swipe divider / outside the lens / red in Compare`,
+      onchange: () => toggleSide(id, side),
+    });
+  return h('div', { class: 'ly-foot ly-pair' },
+    h('div', { class: 'ly-pair-t', title: 'Tick the stacks for each side, for example the drawings before the removals on the left and after them on the right. Several stacks can go on a side, and a stack can be on both. Swipe, Lens and Compare then show one side against the other.' },
+      live ? `${sideName(live[0])}  |  ${sideName(live[1])}` : chosen ? 'Compare stacks: tick at least one per side' : 'Compare stacks: tick Left and Right'),
+    h('div', { class: 'ly-pair-g' },
+      h('span', { class: 'ly-pair-h' }, 'Left'), h('span', { class: 'ly-pair-h' }, 'Right'), h('span', null),
+      ...tabSets().flatMap((s) => [tick(s.id, s.name, 0), tick(s.id, s.name, 1), h('span', { class: 'ly-pair-n' + (st.activeSets.includes(s.id) ? '' : ' off'), title: s.name }, s.name)])),
+    chosen
+      ? h('div', { class: 'ly-cmp-b' },
+          h('button', { class: 'pb', title: 'Swap the sides (Shift+Y or Shift+L)', disabled: !live, onclick: () => swapStackPair() }, '⇄'),
+          h('button', { class: 'pb' + (st.lens === 'swipe' ? ' on' : ''), title: 'Swipe divider (Y)', disabled: !live, onclick: () => toggleLens('swipe') }, 'Swipe'),
+          h('button', { class: 'pb' + (st.lens === 'lens' ? ' on' : ''), title: 'Lens at the cursor (L)', disabled: !live, onclick: () => toggleLens('lens') }, 'Lens'),
+          h('button', { class: 'pb' + (st.diff ? ' on' : ''), title: 'Compare: left red, right blue, the same on both dark (D)', disabled: !live, onclick: () => { toggleDiff(); renderPanels(); } }, 'Colours'),
+          h('button', { class: 'pb', title: 'Untick everything: Swipe and Lens show another floor again', onclick: clearStackPair }, 'Clear'))
+      : null);
+}
 function renderLayers(): HTMLElement {
   layersBox = h('details', { id: 'p-layers', open: true });
   fillLayers();

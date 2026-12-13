@@ -3,7 +3,8 @@ import { diffWeights } from './aidmath.ts';
 import { drawCrosshair } from './crosshair.ts';
 import { DIFF_FOCUS, DIFF_OTHER, diffActive, diffInkFilter, diffLayerBudget, diffOther, drawDiff, preloadDiff, type LayerFn } from './diff.ts';
 import { GLSheets, type Clip, type SheetStyle } from './glsheets.ts';
-import { drawLensOverlay, lensClip, lensLevel } from './lens.ts';
+import { drawLensOverlay, lensClip, lensLevel, lensSkip } from './lens.ts';
+import { stackPair, wheelPool, wheelStacks } from './stacks.ts';
 import { drawPins } from './notes.ts';
 import { drawMarkups } from './markup/draw.ts';
 import { drawSnap } from './markup/snap.ts';
@@ -360,11 +361,12 @@ export class Renderer {
     } else if (diffActive()) {
       drawDiff(ctx, this.diffLayer);
     } else {
+      const outside = lensSkip().outside; // two stacks against each other: left of the divider, the first alone
       const order = S.levels.map((_, i) => i).sort((a, b) => focusAmount(a) - focusAmount(b) || Math.abs(b - S.focusPos) - Math.abs(a - S.focusPos));
       for (const i of order) {
         const alpha = levelOpacity(i);
         if (alpha < 0.004) continue;
-        for (const sheet of sheetsAt(i)) this.drawSheet(sheet, alpha * setOpacity(sheet.set), null, 0);
+        for (const sheet of sheetsAt(i)) if (!outside.includes(sheet.set)) this.drawSheet(sheet, alpha * setOpacity(sheet.set), null, 0);
       }
     }
     if (!viaGL && S.mode !== 'align') this.drawLens2d();
@@ -423,18 +425,36 @@ export class Renderer {
         put(ref, S.alignColours ? { alpha: 0.9, tint: DIFF_OTHER, tintAmt: 1, filter: 2, halftone: 0 } : { alpha: 0.55, tint: levelTint(li), tintAmt: 1, filter: 2, halftone: 0 });
       }
       if (active) put(active, S.alignColours && two ? { alpha: 1, tint: DIFF_FOCUS, tintAmt: 1, filter: 2, halftone: 0 } : { alpha: 1, tint: null, tintAmt: 0, filter: 0, halftone: 0 });
-    } else if (diffActive()) {
-      const other = diffOther(Math.round(S.focusPos));
-      const fixed = st.diffWith != null;
-      for (let i = 0; i < S.levels.length; i++) {
-        const a = Math.max(0, 1 - Math.abs(i - S.focusPos));
-        const b = fixed ? (i === other ? 1 : 0) : (diffWeights(S.focusPos, st.diffDir, S.levels.length).find((w) => w.level === i)?.b ?? 0);
-        for (const sheet of sheetsAt(i)) {
-          if (a > 0.004) put(sheet, { alpha: a, tint: DIFF_FOCUS, tintAmt: 1, filter: 2, halftone: 0 });
-          if (b > 0.004) put(sheet, { alpha: b, tint: DIFF_OTHER, tintAmt: 1, filter: 2, halftone: 0 });
+    }
+    /** The plan as it is shown (compare view or floors with ghosts), optionally in a clip and without some layers. */
+    const compose = (clip: Clip, skip: string[]) => {
+      const shown = (i: number) => (skip.length ? sheetsAt(i).filter((s) => !skip.includes(s.set)) : sheetsAt(i));
+      const pair = diffActive() ? stackPair() : null;
+      if (pair) {
+        // two stacks of the same floor: the first red, the second blue; what both have turns dark
+        for (let i = 0; i < S.levels.length; i++) {
+          const a = Math.max(0, 1 - Math.abs(i - S.focusPos));
+          if (a <= 0.004) continue;
+          for (const sheet of sheetsAt(i)) {
+            // a stack on both sides is drawn in both colours, so it reads dark
+            for (const side of [0, 1]) if (pair[side].includes(sheet.set)) put(sheet, { alpha: a, tint: side ? DIFF_OTHER : DIFF_FOCUS, tintAmt: 1, filter: 2, halftone: 0 }, clip);
+          }
         }
+        return;
       }
-    } else {
+      if (diffActive()) {
+        const other = diffOther(Math.round(S.focusPos));
+        const fixed = st.diffWith != null;
+        for (let i = 0; i < S.levels.length; i++) {
+          const a = Math.max(0, 1 - Math.abs(i - S.focusPos));
+          const b = fixed ? (i === other ? 1 : 0) : (diffWeights(S.focusPos, st.diffDir, S.levels.length).find((w) => w.level === i)?.b ?? 0);
+          for (const sheet of shown(i)) {
+            if (a > 0.004) put(sheet, { alpha: a, tint: DIFF_FOCUS, tintAmt: 1, filter: 2, halftone: 0 }, clip);
+            if (b > 0.004) put(sheet, { alpha: b, tint: DIFF_OTHER, tintAmt: 1, filter: 2, halftone: 0 }, clip);
+          }
+        }
+        return;
+      }
       const order = S.levels.map((_, i) => i).sort((a, b) => focusAmount(a) - focusAmount(b) || Math.abs(b - S.focusPos) - Math.abs(a - S.focusPos));
       for (const i of order) {
         const alpha = levelOpacity(i);
@@ -442,18 +462,27 @@ export class Renderer {
         // the layers of a floor, bottom first: the lowest is multiplied onto the floors under it as before,
         // each layer above it covers the ones below where it has ink (so the order shows once opacities differ)
         let n = 0;
-        for (const sheet of sheetsAt(i)) {
+        for (const sheet of shown(i)) {
           const a = alpha * setOpacity(sheet.set);
           if (a < 0.004) continue;
-          put(sheet, { alpha: a, tint: null, tintAmt: 0, filter: 0, halftone: 0, over: n++ > 0 });
+          put(sheet, { alpha: a, tint: null, tintAmt: 0, filter: 0, halftone: 0, over: n++ > 0 }, clip);
         }
       }
-    }
+    };
 
     if (S.mode !== 'align') {
-      const clip = lensClip(this.width, this.height, this.dpr);
+      // Compare (D) on two stacks colours the whole plan: the lens and the divider stand back for it
+      const diffPair = diffActive() && !!stackPair();
+      const sk = diffPair ? { pair: false, outside: [], inside: [] } : lensSkip();
+      compose(null, sk.outside);
+      const clip = diffPair ? null : lensClip(this.width, this.height, this.dpr);
       const li = lensLevel();
-      if (clip && li >= 0) {
+      const out = sk.inside;
+      if (clip && (sk.pair || out.length)) {
+        // comparing layers: the same picture again inside the lens, without the layers left out
+        gl.blank(clip);
+        compose(clip, out);
+      } else if (clip && li >= 0) {
         gl.blank(clip);
         for (const sheet of sheetsAt(li)) put(sheet, { alpha: 1, tint: null, tintAmt: 0, filter: 0, halftone: 0 }, clip);
       }
@@ -628,7 +657,8 @@ export class Renderer {
   private drawLens2d(): void {
     const clip = lensClip(this.width, this.height, this.dpr);
     const li = lensLevel();
-    if (!clip || li < 0) return;
+    const out = lensSkip().inside;
+    if (!clip || (diffActive() && stackPair()) || (li < 0 && !out.length)) return;
     const ctx = this.ctx;
     const W = this.canvas.width, H = this.canvas.height;
     ctx.save();
@@ -642,7 +672,15 @@ export class Renderer {
     ctx.globalAlpha = 1;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, W, H);
-    for (const sheet of sheetsAt(li)) this.drawSheet(sheet, 1, null, 0);
+    if (out.length) {
+      // comparing layers: the floors as shown, without the layers left out
+      const order = S.levels.map((_, i) => i).sort((a, b) => focusAmount(a) - focusAmount(b) || Math.abs(b - S.focusPos) - Math.abs(a - S.focusPos));
+      for (const i of order) {
+        const alpha = levelOpacity(i);
+        if (alpha < 0.004) continue;
+        for (const sheet of sheetsAt(i)) if (!out.includes(sheet.set)) this.drawSheet(sheet, alpha * setOpacity(sheet.set), null, 0);
+      }
+    } else for (const sheet of sheetsAt(li)) this.drawSheet(sheet, 1, null, 0);
     ctx.restore();
   }
 
@@ -684,6 +722,11 @@ export class Renderer {
           const near = Math.abs(i - S.focus) <= span || isGhost(i);
           this.gl.preload(sheet, near ? mul(vm, alignMat(sheet.id)) : [1, 0, 0, 1, 1e9, 1e9], true, i === S.focus);
         }
+      if (wheelStacks()) {
+        // the wheel flips between stacks: the other stacks of this floor are fetched for this view, so a flip shows at once
+        const pool = wheelPool().filter((id) => !S.settings.activeSets.includes(id));
+        for (const sheet of S.project.sheets) if (sheet.level === S.levels[S.focus] && pool.includes(sheet.set)) this.gl.preload(sheet, mul(vm, alignMat(sheet.id)), true, true);
+      }
       return;
     }
     const span = depthReach() + 2;
