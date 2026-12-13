@@ -27,7 +27,8 @@ const opts = {
 const levelOf = new Map(proj.sheets.map((s) => [s.id, s.level]));
 
 test('index covers every sheet', () => {
-  for (const sh of proj.sheets) assert.ok((index.get(sh.id)?.length ?? 0) > 100, sh.id);
+  // a clean layout (no tags) carries a few dozen labels; a full drawing carries hundreds
+  for (const sh of proj.sheets) assert.ok((index.get(sh.id)?.length ?? 0) > 20, sh.id);
 });
 
 test('SHX codes decode', () => {

@@ -243,6 +243,18 @@ for (const sheet of pending) {
   console.warn(`!   ${sheet.id}: could not find a confident match; left at (0, 0) for manual alignment`);
 }
 
+// A layout that tools/place-layouts.mjs re-plotted onto a project sheet lies on that sheet to a small part of a
+// pixel, which is closer than a second vote against the reference: it takes that sheet's place. The vote above
+// stays in the report as an independent check.
+for (const sheet of config.sheets) {
+  const own = outSheets[sheet.id], like = sheet.fitTo ? outSheets[sheet.fitTo] : undefined;
+  if (!own || !like || pending.includes(sheet) || !own.auto) continue;
+  const off = Math.hypot(own.tx - like.tx, own.ty - like.ty);
+  if (off > 1) { console.warn(`!   ${sheet.id}: placed on ${sheet.fitTo} but voted ${off.toFixed(2)} px away from it; left as voted`); continue; }
+  outSheets[sheet.id] = { scale: like.scale, rotation: like.rotation, tx: like.tx, ty: like.ty, auto: { ...own.auto, method: 'placed', against: sheet.fitTo, votedOffPx: round(off, 3) } };
+  console.log(`=   ${sheet.id.padEnd(12)}  takes the place of ${sheet.fitTo} (voted ${off.toFixed(2)} px from it)`);
+}
+
 // preserve config sheet order
 const ordered = {};
 for (const s of config.sheets) if (outSheets[s.id]) ordered[s.id] = outSheets[s.id];

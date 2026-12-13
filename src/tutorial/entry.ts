@@ -86,3 +86,36 @@ export async function offerTutorial(hint: HTMLElement | null): Promise<void> {
   a.addEventListener('click', (e) => e.stopPropagation()); // the start screen opens the file dialog on any other click
   hint.append(a);
 }
+
+/**
+ * Start screen: a line that opens the project shipped with the viewer (the preset stacks) as it is, under its
+ * own name, without the tutorial. The same address works as a bookmark: ?project=./sample/
+ */
+export async function offerPreset(hint: HTMLElement | null): Promise<void> {
+  if (!hint) return;
+  const base = await sampleBase();
+  if (!base) return;
+  let name = '', sets = '';
+  try {
+    const p = (await (await fetch(base + 'project.json')).json()) as { name?: string; sets?: { name: string }[] };
+    name = p.name ?? '';
+    sets = (p.sets ?? []).map((s) => s.name).join(' · ');
+  } catch {
+    return;
+  }
+  const u = new URL(location.href);
+  u.search = '';
+  u.hash = '';
+  u.searchParams.set('project', base);
+  const a = document.createElement('a');
+  a.href = u.href;
+  a.className = 'start-preset';
+  a.textContent = `Open the preset stacks${name ? ': ' + name : ''}`;
+  a.title = sets;
+  a.style.cssText = 'margin-top:14px;font-size:13px;font-weight:600;color:var(--accent-focus);text-decoration:underline;cursor:pointer';
+  a.addEventListener('click', (e) => e.stopPropagation());
+  const small = document.createElement('div');
+  small.textContent = sets;
+  small.style.cssText = 'margin-top:3px;font-size:11px;opacity:.75';
+  hint.append(a, small);
+}
