@@ -259,6 +259,9 @@ function buildTitleBar(host: HTMLElement): void {
     el('span', { class: 'qsep' }),
     mini('undo-2', 'Undo', () => undoSmart(), { key: 'Ctrl+Z', fam: 'nav', disabled: () => !undoList(false).length }),
     mini('redo-2', 'Redo', () => undoSmart(true), { key: 'Ctrl+Y', fam: 'nav', disabled: () => !undoList(true).length }),
+    el('span', { class: 'qsep' }),
+    // the tutorial, one click away beside the everyday buttons (it is also under the cap at the top right)
+    mini('graduation-cap', inTutorial() ? 'Start the tutorial again' : 'Tutorial: a guided tour on a sample building (your drawings stay as they are)', openTutorial, { fam: 'nav', cls: 'strong' }),
     el('span', { class: 'ttl' }, `${S.project.name} – ${APP_TITLE}`),
   ]);
   host.replaceChildren(...c.made);
@@ -421,6 +424,7 @@ export function initStartShell(note: string): void {
   document.body.dataset.start = '1';
   document.getElementById('titlebar')!.replaceChildren(
     el('span', { class: 'mark', title: APP_TITLE, html: icon('mark', 'brand') }),
+    mini('graduation-cap', 'Tutorial: a guided tour on a sample building', openTutorial, { fam: 'nav', cls: 'strong' }),
     el('span', { class: 'ttl' }, APP_TITLE));
   document.getElementById('stage')!.append(
     el('div', { class: 'start-hint' },
