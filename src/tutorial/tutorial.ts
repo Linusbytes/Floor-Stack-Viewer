@@ -8,8 +8,10 @@
 //   - take the wheel or the keys from the plan: the card handles neither, and gives the focus back after a click;
 //   - write into the user's work: the sample is open under its own project name (entry.ts).
 import './tutorial.css';
+import * as A from '../actions.ts';
 import { APP_TITLE } from '../appName.ts';
 import { onMarkups, MK } from '../markup/store.ts';
+import { showComparison, stackPair } from '../stacks.ts';
 import { S, on } from '../state.ts';
 import { RESTART_EVENT, leaveUrl, markTutorialDone } from './entry.ts';
 
@@ -93,6 +95,16 @@ function steps(): Step[] {
       title: 'Compare two floors',
       body: ['Press <kbd>D</kbd>: this floor turns red, the floor below blue, and linework that is the same on both reads black. Press <kbd>D</kbd> again to leave.', '<kbd>L</kbd> gives a lens that shows another floor under the cursor, and <kbd>X</kbd> a crosshair to hold one point while you change floors.'],
     },
+    ...(S.project.sets.length > 1
+      ? [{
+          title: 'Before and after: one stack against another',
+          body: [`On the <b>Stack</b> tab, <b>Stack | Stack</b> sets the two stacks that are shown against each other: drag the divider, or press <kbd>L</kbd> for a lens and <kbd>D</kbd> for red and blue. Here it is <b>${S.project.sets[0].name}</b> against <b>${S.project.sets[S.project.sets.length - 1].name}</b>.`, 'Under Layers, tick <b>Left</b> and <b>Right</b> to put several stacks on a side. <kbd>`</kbd> makes the wheel flip between the stacks instead of the floors, and the tabs can be dragged into another order.'],
+          task: 'Set two stacks against each other',
+          target: () => q('#tabstrip .rtab[data-id=stack]'),
+          enter: () => null,
+          done: () => !!stackPair(),
+        } satisfies Step]
+      : []),
     {
       title: 'Mark up and measure',
       body: ['Open the <b>Comment</b> tab and pick a tool, such as Cloud, Text or Distance, then draw on the plan. <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes.', 'Markups are kept in this browser. They can be written into the PDF for PDF-XChange or Acrobat, and comments already in a PDF come in as markups.'],
@@ -107,7 +119,7 @@ function steps(): Step[] {
     },
     {
       title: 'Now your own drawings',
-      body: ['Use <b>+</b> beside the sheet tabs, or drop PDFs or scans on the plan. The viewer reads the level from each file and lines the sheets up by itself.', 'Your files are read in this browser and are not sent anywhere.', 'This tutorial stays under the cap icon at the top right.'],
+      body: ['Use <b>+</b> beside the sheet tabs, or drop PDFs or scans on the plan. The viewer reads the level from each file and lines the sheets up by itself.', 'Your files are read in this browser and are not sent anywhere.', '<b>Use these drawings</b> opens this building for real work, on the before and after comparison: what you mark up there is kept.', 'This tutorial stays under the cap icon at the top right.'],
       target: () => q('#doctabs .dtab.add'),
     },
   ];
@@ -224,11 +236,27 @@ function show(i: number): void {
       markTutorialDone();
       location.href = leaveUrl();
     };
-    foot.append(el('span', 'grow'), keep, mine);
+    // the sample building for real: its own project name (markups and settings are kept), opened on the comparison
+    const real = el('button', 'tut-btn main', 'Use these drawings');
+    real.type = 'button';
+    real.title = 'Opens this building outside the tutorial, on the before and after comparison';
+    real.onclick = () => {
+      markTutorialDone();
+      const u = new URL(leaveUrl());
+      u.searchParams.set('project', S.base);
+      u.searchParams.set('compare', '1');
+      location.href = u.href;
+    };
+    mine.className = 'tut-btn';
+    foot.append(el('span', 'grow'), keep, mine, real);
   } else {
     const skip = el('button', 'tut-link', 'Skip the tutorial');
     skip.type = 'button';
-    skip.onclick = () => go(list.length - 1);
+    skip.title = 'Goes to the end, with the before and after comparison on the plan';
+    skip.onclick = () => {
+      showComparison((i) => A.setFocus(i, false)); // the end of the tutorial is the comparison itself
+      go(list.length - 1);
+    };
     const next = el('button', `tut-btn tut-next${step.done ? '' : ' main'}`, 'Next');
     next.type = 'button';
     next.onclick = () => go(at + 1);

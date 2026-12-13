@@ -52,7 +52,7 @@ import { localLog } from './local/localsheets.ts';
 import { prefetchSheetFrame, snapSheetFrame } from './markup/snap.ts';
 import { apply, invert } from './affine.ts';
 import { compareId } from './state.ts';
-import { cycleStack, stackKey, wheelStacks } from './stacks.ts';
+import { cycleStack, showComparison, stackKey, wheelStacks } from './stacks.ts';
 import { applySavedTheme, initShell, initStartShell, refreshNow, showRibbonTab } from './shell/shell.ts';
 import { registerTabs } from './shell/tabs.ts';
 import { registerMarkupTabs } from './shell/markupTabs.ts';
@@ -206,6 +206,14 @@ async function boot(): Promise<void> {
     setTimeout(() => (ric ? ric(prefetchSearch, { timeout: 4000 }) : prefetchSearch()), 2500);
   }
   if (tutorial) startTutorial();
+  // ?compare (the tutorial's "Use these drawings"): opens on the first stack against the last one, in Swipe
+  else if (q.has('compare')) {
+    showComparison((i) => A.setFocus(i, false));
+    // once: a reload keeps whatever is on the plan by then
+    const u = new URL(location.href);
+    u.searchParams.delete('compare');
+    history.replaceState(null, '', u.href);
+  }
 }
 
 function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {

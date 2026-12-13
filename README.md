@@ -341,6 +341,9 @@ The cap icon at the top right opens the **tutorial**: the same viewer on a sampl
 small card that walks through ten steps (floors, ghost floors, zoom, sheet sets, layers, compare,
 markups, find, adding drawings). It notices when a step has been done.
 
+- *Skip the tutorial* goes to the last step with the before and after comparison on the plan (the first
+  stack against the last, in Swipe). *Use these drawings* on that step then opens the sample building
+  for real work, under its own project name and on the same comparison (`?project=./sample/&compare=1`).
 - It is a mode, not a copy: the address gets `?tutorial=1`, and leaving it is a normal navigation.
 - The sample is opened under its own project name. Everything the viewer stores is keyed by
   project name, so nothing done in the tutorial touches the user's settings, markups or drawings.

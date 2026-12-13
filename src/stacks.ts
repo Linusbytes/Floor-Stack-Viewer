@@ -112,6 +112,25 @@ export function quickPair(): void {
   if (shown.length === 2) setStackPair([shown[0]], [shown[1]]);
   else toast(shown.length > 2 ? 'More than two stacks are shown: tick Left and Right for each under Layers (several can go on a side)' : 'Show two stacks (their tabs over the plan), or tick Left and Right under Layers');
 }
+/**
+ * The ready-made before | after: the first stack against the last one (the newest drawings), on the focus floor
+ * if both have a drawing of it, else on the lowest floor where both do. Used by "Skip the tutorial" and by
+ * ?compare in the address. False when the project has no two stacks with a floor in common.
+ */
+export function showComparison(setFocus: (level: number) => void): boolean {
+  const sets = ids();
+  if (sets.length < 2) return false;
+  const a = sets[0], b = sets[sets.length - 1];
+  const both = (i: number) => onLevel(a, S.levels[i]) && onLevel(b, S.levels[i]);
+  const level = both(S.focus) ? S.focus : S.levels.findIndex((_, i) => both(i));
+  if (level < 0) return false;
+  if (level !== S.focus) setFocus(level);
+  S.settings.lens = 'swipe';
+  S.settings.diff = false;
+  setStackPair([a], [b]);
+  return true;
+}
+
 // ---------------------------------------------------------------- wheel flips between stacks
 export const wheelStacks = (): boolean => !!S.settings.wheelStacks && S.mode !== 'align' && S.project.sets.length > 1;
 
