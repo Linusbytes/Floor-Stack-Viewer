@@ -383,7 +383,7 @@ export function patchRefine(T: Mat, A: Pts, B: Pts, r: number, colour: boolean):
   for (const idx of cells) {
     if (idx.length < 40) continue;
     const P = pts(Float64Array.from(idx.map((i) => A.x[i])), Float64Array.from(idx.map((i) => A.y[i])), Int32Array.from(idx.map((i) => A.c[i])));
-    const s = localShift(T, P, B, r, colour, 2, 900);
+    const s = localShift(T, P, B, r, colour, 2, r > 100 ? 250 : 500);
     if (s.votes < 12 || s.votes < 1.4 * s.runner) continue;
     // the patch's middle, and where the shift puts it
     let mx = 0, my = 0;
@@ -680,7 +680,7 @@ function lenHist(L: Linework, ok: boolean[], step: number, bins: number): Float6
 }
 
 /** Scales (A to B) at which the line lengths of A match those of B, most likely first. */
-export function scaleCandidates(A: Linework, B: Linework, okA: boolean[], okB: boolean[], kMin = 0.08, kMax = 16, max = 10): number[] {
+export function scaleCandidates(A: Linework, B: Linework, okA: boolean[], okB: boolean[], kMin = 0.08, kMax = 16, max = 7): number[] {
   const step = 0.004;
   const bins = Math.ceil(Math.log(40000) / step);
   const ha = blur(lenHist(A, okA, step, bins), 3, false);
@@ -990,7 +990,7 @@ export function fromGeometry(A: Linework, B: Linework, o: GeoOpts): Cand[] {
   const sizeA = Math.max(boxA[2] - boxA[0], boxA[3] - boxA[1]);
   const sizeB = Math.max(boxB[2] - boxB[0], boxB[3] - boxB[1]);
   // a scale that makes one drawing many times the size of the other is not worth a look
-  for (const k of [...(o.ks ?? []), ...scaleCandidates(A, B, okA, okB), ...spectrumScales(A, okA, boxA, B, okB, boxB)])
+  for (const k of [...(o.ks ?? []), ...scaleCandidates(A, B, okA, okB), ...spectrumScales(A, okA, boxA, B, okB, boxB, 2)])
     if (k > 0 && k * sizeA < 5 * sizeB && k * sizeA > sizeB / 8 && !ks.some((q) => Math.abs(Math.log(q / k)) < 0.004)) ks.push(k);
   const cache = new Map<string, { re: Float64Array; im: Float64Array }>();
   const found: { T: Mat; v: number; k: number; deg: number; cell: number }[] = [];
@@ -1129,6 +1129,7 @@ function solveDirected(A: SimSheet, B: SimSheet, o: SimOpts, filter: Filter, cac
           for (const r of rs) T = patchRefine(T, SA, PB, r, colour);
           const s = score(T, quick, PB, colour, 3);
           if (s.n - s.decoy > q.n - q.decoy) [start, q] = [T, s];
+          if (q.n >= 40 && q.n >= 5 * q.decoy) break; // clear already: no need for the close try
         }
       }
       const dbg = (globalThis as { FSV_ALIGN_DEBUG?: (s: string, T0: Mat, T: Mat | null) => void }).FSV_ALIGN_DEBUG;
@@ -1161,7 +1162,12 @@ function solveDirected(A: SimSheet, B: SimSheet, o: SimOpts, filter: Filter, cac
     if (A.labels && B.labels) tryCands(fromLabels(A.labels, B.labels, diagB));
     // the linework alone, unless what is in hand is already clear (twice the bar)
     const j = judge();
-    if (!j || !j.confident || j.b.sc.n < 2 * SIM_MIN) tryCands(fromGeometry(A, B, { filter, ks: o.k0 ? [o.k0] : [], max: 12, colours: sharedColours(A, B, filter) ?? undefined }));
+    if (!j || !j.confident || j.b.sc.n < 2 * SIM_MIN) {
+      // the linework's candidates, the clearest first; those far less clear than the best are not worth refining
+      const g = fromGeometry(A, B, { filter, ks: o.k0 ? [o.k0] : [], max: 12, colours: sharedColours(A, B, filter) ?? undefined });
+      const top = g.reduce((m, x) => Math.max(m, x.support), 0);
+      tryCands(g.filter((x, i) => i < 3 || x.support >= 0.6 * top));
+    }
   }
   const j = judge();
   if (!j) return null;

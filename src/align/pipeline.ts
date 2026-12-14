@@ -104,13 +104,18 @@ export function alignPair(A: SimSheet, B: SimSheet, o: PairOpts, sigCache?: Map<
     // checked on the line ends from where it put the sheet: sub-pixel differences are left to the exact match
     const v = solveSimilarity(A, B, { seeds: [Te], seedTol: 3, seedsOnly: true, maxPts: 12000 }, ptsCache);
     if (v && v.confident) return gap(v.T, Te, box) < SAME_PX ? asExact : fromSim(v);
+    (globalThis as { FSV_ALIGN_DEBUG?: (s: string, a: null, b: null) => void }).FSV_ALIGN_DEBUG?.(`exact votes ${exact.votes} ratio ${exact.ratio.toFixed(2)}; line ends there: ${v ? `n ${v.n} decoy ${v.decoy} cover ${v.cover.toFixed(3)} runner ${v.runner}` : 'none'}`, null, null);
     // many lines agreeing, far more than anywhere else: as trusted as it always was
     if (exact.votes >= 100 && exact.ratio >= 4) return asExact;
     // a weak exact match the line ends do not back: the full search, which may find better
     const s = solveSimilarity(A, B, { k0: o.k0, seeds: [Te], seedTol: 3, maxPts: 12000 }, ptsCache);
     if (s && gap(s.T, Te, box) >= SAME_PX && (s.confident || s.n > 3 * (v?.n ?? 0))) return fromSim(s);
     if (s && s.confident) return asExact;
-    // nothing else either: placed, but to be looked over
+    // nothing else either. The base plan's lines at the stated scale, square (the case the exact match was made
+    // for: plans of different floors share little else) stay trusted as they always were; a match of other
+    // lines, or at a guessed scale or a turn, is placed but to be looked over: on the benchmark every wrong
+    // exact match was of that kind
+    if (exact.filter === 'grey' && exact.rot === 0 && Math.abs(exact.k - o.k0) < 1e-9) return asExact;
     return { ...asExact, confident: false, check: true };
   }
   const s = solveSimilarity(A, B, { k0: o.k0 }, ptsCache);
