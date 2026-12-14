@@ -144,9 +144,11 @@ test('labels that lie do not break the fit', () => {
 
 test('the turn and the scale are read from the linework', () => {
   const { A } = caseOf(2.5, 3, 0, 0, false);
-  const turns = turnCandidates(A, B, 'all');
+  const all = (L: typeof A) => L.colors.map(() => true);
+  const turns = turnCandidates(A, B, all(A), all(B));
   assert.ok(turns.some((d) => Math.abs(d - 357) < 0.1), `turns ${turns.map((d) => d.toFixed(2))}`);
-  const ks = scaleCandidates(A, B, 'colour');
+  const col = (L: typeof A) => L.colors.map((c) => c !== '#000000');
+  const ks = scaleCandidates(A, B, col(A), col(B));
   assert.ok(ks.some((k) => Math.abs(k / 0.4 - 1) < 0.006), `scales ${ks.map((k) => k.toFixed(4))}`);
 });
 
@@ -157,7 +159,8 @@ test('a mirrored sheet or unrelated linework is never trusted', () => {
   const M = sheet(I, [-1.3, 0, 0, 1.3, 4200, 100], 4000, 2800, false);
   const r = solveSimilarity(M, sheet(plan(7, 30, false), [1, 0, 0, 1, 300, 250]));
   assert.ok(!r || !r.confident, `mirror trusted: n ${r?.n} decoy ${r?.decoy} runner ${r?.runner} cover ${r?.cover}`);
-  const Q = plan(99);
+  // (another building: not even the column grid in common)
+  const Q = plan(99, 0, false);
   const U = sheet(Q, sim(0.8, 1, 50, 60), 4000, 2800, false);
   const u = solveSimilarity(U, B);
   assert.ok(!u || !u.confident, `unrelated trusted: n ${u?.n} decoy ${u?.decoy} runner ${u?.runner} cover ${u?.cover}`);

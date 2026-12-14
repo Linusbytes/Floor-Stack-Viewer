@@ -644,10 +644,10 @@ export function mainDirection(L: Linework, ok: boolean[]): number {
 }
 
 /** Turns (degrees, A to B) that bring the line directions of A onto those of B, most likely first. */
-export function turnCandidates(A: Linework, B: Linework, filter: Filter, max = 3): number[] {
+export function turnCandidates(A: Linework, B: Linework, okA: boolean[], okB: boolean[], max = 3): number[] {
   const bins = 1800; // 0.1 degree
-  const ha = blur(dirHist(A, A.colors.map(colourFilter(filter)), bins), 2, true);
-  const hb = blur(dirHist(B, B.colors.map(colourFilter(filter)), bins), 2, true);
+  const ha = blur(dirHist(A, okA, bins), 2, true);
+  const hb = blur(dirHist(B, okB, bins), 2, true);
   const cor = new Float64Array(bins);
   for (let s = 0; s < bins; s++) {
     let t = 0;
@@ -680,11 +680,11 @@ function lenHist(L: Linework, ok: boolean[], step: number, bins: number): Float6
 }
 
 /** Scales (A to B) at which the line lengths of A match those of B, most likely first. */
-export function scaleCandidates(A: Linework, B: Linework, filter: Filter, kMin = 0.08, kMax = 16, max = 6): number[] {
+export function scaleCandidates(A: Linework, B: Linework, okA: boolean[], okB: boolean[], kMin = 0.08, kMax = 16, max = 10): number[] {
   const step = 0.004;
   const bins = Math.ceil(Math.log(40000) / step);
-  const ha = blur(lenHist(A, A.colors.map(colourFilter(filter)), step, bins), 3, false);
-  const hb = blur(lenHist(B, B.colors.map(colourFilter(filter)), step, bins), 3, false);
+  const ha = blur(lenHist(A, okA, step, bins), 3, false);
+  const hb = blur(lenHist(B, okB, step, bins), 3, false);
   const s0 = Math.floor(Math.log(kMin) / step);
   const s1 = Math.ceil(Math.log(kMax) / step);
   const cor = new Float64Array(s1 - s0 + 1);
@@ -708,71 +708,7 @@ export function scaleCandidates(A: Linework, B: Linework, filter: Filter, kMin =
     const lo = Math.max(0, i - w), hi = Math.min(cor.length, i + w + 1);
     det[i] = cor[i] - (pre[hi] - pre[lo]) / (hi - lo);
   }
-  return peaks(det, false, max, 0.05, 25).map((p) => Math.exp((p.at + s0) * step));
-}
-
-/**
- * A sheet's straight lines as seen after a turn: for each axis, where the lines that run across it lie
- * (vertical lines for x, horizontal ones for y) and how long they are. Scaling then only multiplies.
- */
-interface Turned {
-  pos: [Float64Array, Float64Array];
-  len: [Float64Array, Float64Array];
-  lo: [number, number];
-  hi: [number, number];
-  /** share of the line length that runs along the axes once turned (a wrong turn leaves little) */
-  frac: number;
-}
-
-function turned(L: Linework, ok: boolean[], deg: number, minLen: number): Turned {
-  const c = Math.cos(deg * DEG), s = Math.sin(deg * DEG);
-  const m = L.segs.length / 4;
-  const pos: number[][] = [[], []], len: number[][] = [[], []];
-  let all = 0, used = 0;
-  for (let i = 0; i < m; i++) {
-    if (!ok[L.colorIdx[i]]) continue;
-    const sx1 = L.segs[i * 4], sy1 = L.segs[i * 4 + 1], sx2 = L.segs[i * 4 + 2], sy2 = L.segs[i * 4 + 3];
-    const dx = c * (sx2 - sx1) - s * (sy2 - sy1);
-    const dy = s * (sx2 - sx1) + c * (sy2 - sy1);
-    const l = Math.hypot(dx, dy);
-    if (l < minLen) continue;
-    all += l;
-    if (Math.abs(dx) <= 0.03 * l || Math.abs(dy) <= 0.03 * l) used += l;
-    const mx = (sx1 + sx2) / 2, my = (sy1 + sy2) / 2;
-    if (Math.abs(dx) <= 0.03 * l) {
-      pos[0].push(c * mx - s * my);
-      len[0].push(l);
-    } else if (Math.abs(dy) <= 0.03 * l) {
-      pos[1].push(s * mx + c * my);
-      len[1].push(l);
-    }
-  }
-  const P = [Float64Array.from(pos[0]), Float64Array.from(pos[1])] as [Float64Array, Float64Array];
-  const lo: [number, number] = [Infinity, Infinity], hi: [number, number] = [-Infinity, -Infinity];
-  for (const a of [0, 1] as const)
-    for (let i = 0; i < P[a].length; i++) {
-      lo[a] = Math.min(lo[a], P[a][i]);
-      hi[a] = Math.max(hi[a], P[a][i]);
-    }
-  return { pos: P, len: [Float64Array.from(len[0]), Float64Array.from(len[1])], lo, hi, frac: all ? used / all : 0 };
-}
-
-/** Profile along one axis of lines at k * pos, binned at h from o0 (blurred a little). */
-function profileOf(t: Turned, axis: 0 | 1, k: number, o0: number, h: number, n: number): Float64Array {
-  const pr = new Float64Array(n);
-  const P = t.pos[axis], W = t.len[axis];
-  const minLen = 2 * h;
-  for (let i = 0; i < P.length; i++) {
-    const l = W[i] * k;
-    if (l < minLen) continue;
-    const p = (k * P[i] - o0) / h;
-    const j = Math.floor(p);
-    if (j < 0 || j >= n - 1) continue;
-    const w = Math.min(l, 400 * h);
-    pr[j] += w * (1 - (p - j));
-    pr[j + 1] += w * (p - j);
-  }
-  return blur(pr, 2, false);
+  return peaks(det, false, max, 0.03, 20).map((p) => Math.exp((p.at + s0) * step));
 }
 
 /** In-place radix-2 FFT with cached twiddles (the profile matches run thousands of these). */
@@ -824,65 +760,175 @@ function fastFft(re: Float64Array, im: Float64Array, inverse = false): void {
   }
 }
 
-/** Spectrum of a profile padded to N (for the profile matches). */
-function spectrum(a: Float64Array, N: number): { re: Float64Array; im: Float64Array; e: number } {
-  const re = new Float64Array(N), im = new Float64Array(N);
-  re.set(a.subarray(0, Math.min(a.length, N)));
-  let e = 0;
-  for (let i = 0; i < a.length; i++) e += a[i] * a[i];
-  fastFft(re, im);
-  return { re, im, e };
-}
-
-/** Shift (bins) that moves profile a onto profile b (given as its spectrum), with the normalised match. */
-function bestShift(a: Float64Array, B: { re: Float64Array; im: Float64Array; e: number }, N: number): { k: number; v: number } {
-  const A = spectrum(a, N);
-  const ar = A.re, ai = A.im;
-  for (let i = 0; i < N; i++) {
-    const r = ar[i] * B.re[i] + ai[i] * B.im[i]; // conj(A) * B
-    const im = ar[i] * B.im[i] - ai[i] * B.re[i];
-    ar[i] = r;
-    ai[i] = im;
+/** 2-D FFT of an N x N grid (rows, then columns), in place. */
+function fft2(re: Float64Array, im: Float64Array, N: number, inverse = false): void {
+  const r = new Float64Array(N), m = new Float64Array(N);
+  for (let y = 0; y < N; y++) {
+    const o = y * N;
+    r.set(re.subarray(o, o + N));
+    m.set(im.subarray(o, o + N));
+    fastFft(r, m, inverse);
+    re.set(r, o);
+    im.set(m, o);
   }
-  fastFft(ar, ai, true);
-  let best = -Infinity, bk = 0;
-  for (let i = 0; i < N; i++) if (ar[i] > best) [best, bk] = [ar[i], i];
-  const l = ar[(bk - 1 + N) % N], r = ar[(bk + 1) % N];
-  const den = l - 2 * best + r;
-  const off = den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l - r)) / den)) : 0;
-  let k = bk + off;
-  if (k > N / 2) k -= N;
-  return { k, v: best / N / Math.sqrt(A.e * B.e + 1e-12) };
+  for (let x = 0; x < N; x++) {
+    for (let y = 0; y < N; y++) {
+      r[y] = re[y * N + x];
+      m[y] = im[y * N + x];
+    }
+    fastFft(r, m, inverse);
+    for (let y = 0; y < N; y++) {
+      re[y * N + x] = r[y];
+      im[y * N + x] = m[y];
+    }
+  }
 }
 
-const pow2 = (v: number) => Math.pow(2, Math.ceil(Math.log2(Math.max(2, v))));
+/** Where a sheet's lines run (moved by T), as a coarse N x N grid of cells from (x0, y0): 1 where a line passes. */
+function raster(L: Linework, ok: boolean[], T: Mat, x0: number, y0: number, cell: number, N: number): Float64Array {
+  const img = new Float64Array(N * N);
+  const n = L.segs.length / 4;
+  for (let i = 0; i < n; i++) {
+    if (!ok[L.colorIdx[i]]) continue;
+    const ax = (T[0] * L.segs[i * 4] + T[2] * L.segs[i * 4 + 1] + T[4] - x0) / cell;
+    const ay = (T[1] * L.segs[i * 4] + T[3] * L.segs[i * 4 + 1] + T[5] - y0) / cell;
+    const bx = (T[0] * L.segs[i * 4 + 2] + T[2] * L.segs[i * 4 + 3] + T[4] - x0) / cell;
+    const by = (T[1] * L.segs[i * 4 + 2] + T[3] * L.segs[i * 4 + 3] + T[5] - y0) / cell;
+    const steps = Math.min(4 * N, Math.ceil(Math.hypot(bx - ax, by - ay) * 2) + 1);
+    for (let s = 0; s <= steps; s++) {
+      const x = Math.floor(ax + ((bx - ax) * s) / steps), y = Math.floor(ay + ((by - ay) * s) / steps);
+      if (x >= 0 && y >= 0 && x < N && y < N) img[y * N + x] = 1;
+    }
+  }
+  return img;
+}
+
+/**
+ * The offset at which A (turned by deg, scaled by k) lies on B: phase correlation of the two drawings' lines
+ * on a coarse grid (a few dozen px a cell), good to a cell or two; the patches then put it right.
+ */
+function offset2D(A: Linework, okA: boolean[], boxA: Box, deg: number, k: number, B: Linework, okB: boolean[], boxB: Box, N: number, cache: Map<string, { re: Float64Array; im: Float64Array }>): { T: Mat; v: number; cell: number } {
+  const c = Math.cos(deg * DEG) * k, s = Math.sin(deg * DEG) * k;
+  const R: Mat = [c, s, -s, c, 0, 0];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of [[boxA[0], boxA[1]], [boxA[2], boxA[1]], [boxA[0], boxA[3]], [boxA[2], boxA[3]]]) {
+    const p = apply(R, [x, y]);
+    x0 = Math.min(x0, p[0]);
+    x1 = Math.max(x1, p[0]);
+    y0 = Math.min(y0, p[1]);
+    y1 = Math.max(y1, p[1]);
+  }
+  // both drawings fit side by side in the grid (no wrapping round), on a cell size that is a power of two
+  const ext = Math.max(x1 - x0 + boxB[2] - boxB[0], y1 - y0 + boxB[3] - boxB[1]);
+  const cell = Math.pow(2, Math.ceil(Math.log2(ext / N)));
+  const key = `${cell}`;
+  let F = cache.get(key);
+  if (!F) {
+    const re = raster(B, okB, [1, 0, 0, 1, 0, 0], boxB[0], boxB[1], cell, N);
+    const im = new Float64Array(N * N);
+    fft2(re, im, N);
+    cache.set(key, (F = { re, im }));
+  }
+  const re = raster(A, okA, R, x0, y0, cell, N);
+  const im = new Float64Array(N * N);
+  fft2(re, im, N);
+  for (let i = 0; i < N * N; i++) {
+    // conj(A) * B, whitened (phase only: sharp peaks whatever the density of the drawings)
+    const r = re[i] * F.re[i] + im[i] * F.im[i];
+    const q = re[i] * F.im[i] - im[i] * F.re[i];
+    const m = Math.hypot(r, q) + 1e-9;
+    re[i] = r / m;
+    im[i] = q / m;
+  }
+  fft2(re, im, N, true);
+  let best = -Infinity, bi = 0;
+  for (let i = 0; i < N * N; i++) if (re[i] > best) [best, bi] = [re[i], i];
+  let sx = bi % N, sy = Math.floor(bi / N);
+  if (sx > N / 2) sx -= N;
+  if (sy > N / 2) sy -= N;
+  // the peak over the typical level of the surface: how clearly the drawings line up there
+  let sum = 0, sum2 = 0;
+  for (let i = 0; i < N * N; i++) {
+    sum += re[i];
+    sum2 += re[i] * re[i];
+  }
+  const mean = sum / (N * N), sd = Math.sqrt(Math.max(1e-18, sum2 / (N * N) - mean * mean));
+  return { T: [c, s, -s, c, boxB[0] - x0 + (sx + 0.5) * cell - 0.5 * cell, boxB[1] - y0 + (sy + 0.5) * cell - 0.5 * cell], v: (best - mean) / sd, cell };
+}
+
 type Box = [number, number, number, number];
 
-/** Offset at which A (turned, then scaled by k) lies on B: from the profiles of their straight lines. */
-function offsetFor(tA: Turned, tB: Turned, deg: number, k: number, h: number, specs: Map<string, { re: Float64Array; im: Float64Array; e: number }>, thetaB: number): { T: Mat; v: number } {
-  const t = [0, 0];
-  let v = 1;
-  for (const axis of [0, 1] as const) {
-    if (!tA.pos[axis].length || !tB.pos[axis].length) return { T: [1, 0, 0, 1, 0, 0], v: 0 };
-    const a0 = k * tA.lo[axis] - 4 * h, a1 = k * tA.hi[axis] + 4 * h;
-    const b0 = tB.lo[axis] - 4 * h, b1 = tB.hi[axis] + 4 * h;
-    const na = Math.ceil((a1 - a0) / h) + 2, nb = Math.ceil((b1 - b0) / h) + 2;
-    if (na > 1 << 21) return { T: [1, 0, 0, 1, 0, 0], v: 0 };
-    const N = pow2(na + nb);
-    const key = `${axis}|${h}|${N}`;
-    let sb = specs.get(key);
-    if (!sb) specs.set(key, (sb = spectrum(profileOf(tB, axis, 1, b0, h, nb), N)));
-    const m = bestShift(profileOf(tA, axis, k, a0, h, na), sb, N);
-    t[axis] = b0 - a0 + m.k * h;
-    v *= Math.max(0, m.v);
+/**
+ * Scale ratios (A to B) from the two drawings' spectra (Fourier-Mellin): the magnitude of a picture's spectrum
+ * does not depend on where the picture lies, and on log-polar axes a scale is a shift; the shifts that line the
+ * two up are read by phase correlation. For sheets whose line lengths do not give the scale away.
+ */
+export function spectrumScales(A: Linework, okA: boolean[], boxA: Box, B: Linework, okB: boolean[], boxB: Box, max = 3): number[] {
+  const N = 256;
+  const lp = (L: Linework, ok: boolean[], box: Box) => {
+    const cell = Math.max(box[2] - box[0], box[3] - box[1]) / (N - 2) || 1;
+    const re = raster(L, ok, [1, 0, 0, 1, 0, 0], box[0], box[1], cell, N);
+    const im = new Float64Array(N * N);
+    fft2(re, im, N);
+    // centred log magnitude, weighted towards the fine detail (the coarse end is mostly the outline)
+    const mag = new Float64Array(N * N);
+    for (let y = 0; y < N; y++)
+      for (let x = 0; x < N; x++) {
+        const i = y * N + x;
+        const cx = (x + N / 2) % N, cy = (y + N / 2) % N;
+        const fx = cx - N / 2, fy = cy - N / 2;
+        mag[cy * N + cx] = Math.log1p(Math.hypot(re[i], im[i])) * Math.min(1, Math.hypot(fx, fy) / 8);
+      }
+    const out = new Float64Array(N * N);
+    const rMin = 2, rMax = N / 2 - 2;
+    const dl = Math.log(rMax / rMin) / N;
+    for (let t = 0; t < N; t++) {
+      const th = (Math.PI * t) / N;
+      const ct = Math.cos(th), st = Math.sin(th);
+      for (let j = 0; j < N; j++) {
+        const r = rMin * Math.exp(j * dl);
+        const x = N / 2 + r * ct, y = N / 2 + r * st;
+        const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+        const v = (1 - fx) * (1 - fy) * mag[y0 * N + x0] + fx * (1 - fy) * mag[y0 * N + x0 + 1] + (1 - fx) * fy * mag[(y0 + 1) * N + x0] + fx * fy * mag[(y0 + 1) * N + x0 + 1];
+        out[t * N + j] = v;
+      }
+    }
+    return { out, cell, dl };
+  };
+  const a = lp(A, okA, boxA), b = lp(B, okB, boxB);
+  const ar = a.out, ai = new Float64Array(N * N), br = b.out, bi = new Float64Array(N * N);
+  fft2(ar, ai, N);
+  fft2(br, bi, N);
+  for (let i = 0; i < N * N; i++) {
+    const r = ar[i] * br[i] + ai[i] * bi[i];
+    const q = ar[i] * bi[i] - ai[i] * br[i];
+    const m = Math.hypot(r, q) + 1e-9;
+    ar[i] = r / m;
+    ai[i] = q / m;
   }
-  // the profiles were taken in B's own frame (B turned by -thetaB so that its lines run along the axes)
-  const c = Math.cos(deg * DEG) * k, s = Math.sin(deg * DEG) * k;
-  const cb = Math.cos(thetaB * DEG), sb = Math.sin(thetaB * DEG);
-  return { T: [c, s, -s, c, cb * t[0] - sb * t[1], sb * t[0] + cb * t[1]], v: v * tA.frac };
-}
-
-function lineBox(L: Linework, ok: boolean[]): Box {
+  fft2(ar, ai, N, true);
+  // the strongest peaks (a few cells apart): each gives a scale shift along the log-radius axis
+  const found: { v: number; j: number }[] = [];
+  const taken = new Uint8Array(N * N);
+  for (let p = 0; p < 3 * max; p++) {
+    let best = -Infinity, bi0 = -1;
+    for (let i = 0; i < N * N; i++) if (!taken[i] && ar[i] > best) [best, bi0] = [ar[i], i];
+    if (bi0 < 0) break;
+    const t0 = Math.floor(bi0 / N), j0 = bi0 % N;
+    for (let dt = -3; dt <= 3; dt++) for (let dj = -3; dj <= 3; dj++) taken[((t0 + dt + N) % N) * N + ((j0 + dj + N) % N)] = 1;
+    found.push({ v: best, j: j0 > N / 2 ? j0 - N : j0 });
+  }
+  const out: number[] = [];
+  for (const f of found) {
+    // B's spectrum is A's shrunk by the scale: the shift is -ln(s) / dl (the sign checked both ways)
+    for (const sgn of [-1, 1]) {
+      const s = Math.exp(sgn * f.j * a.dl) * (b.cell / a.cell);
+      if (!out.some((q) => Math.abs(Math.log(q / s)) < 0.01)) out.push(s);
+    }
+    if (out.length >= 2 * max) break;
+  }
+  return out;
+}function lineBox(L: Linework, ok: boolean[]): Box {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let i = 0; i < L.segs.length / 4; i++) {
     if (!ok[L.colorIdx[i]]) continue;
@@ -904,50 +950,63 @@ export interface GeoOpts {
   /** turns to try, degrees (default: from the line directions) */
   turns?: number[];
   max?: number;
+  /** only lines of these colours (those both sheets use) */
+  colours?: Set<string>;
+}
+
+/** Colours both sheets draw a fair share of their lines in (the shared base plan, say), or null. */
+export function sharedColours(A: Linework, B: Linework, filter: Filter): Set<string> | null {
+  const want = colourFilter(filter);
+  const count = (L: Linework) => {
+    const m = new Map<string, number>();
+    for (let i = 0; i < L.colorIdx.length; i++) {
+      const c = L.colors[L.colorIdx[i]];
+      if (want(c)) m.set(c, (m.get(c) ?? 0) + 1);
+    }
+    return m;
+  };
+  const ca = count(A), cb = count(B);
+  const shared = new Set([...ca.keys()].filter((c) => cb.has(c)));
+  const share = (m: Map<string, number>) => {
+    let s = 0, t = 0;
+    for (const [c, n] of m) {
+      t += n;
+      if (shared.has(c)) s += n;
+    }
+    return t ? s / t : 0;
+  };
+  return shared.size && share(ca) >= 0.2 && share(cb) >= 0.2 && (share(ca) < 0.98 || share(cb) < 0.98) ? shared : null;
 }
 
 /** Candidates from the linework alone: turn, scale and offset from histograms and profiles. */
 export function fromGeometry(A: Linework, B: Linework, o: GeoOpts): Cand[] {
-  const okA = A.colors.map(colourFilter(o.filter));
-  const okB = B.colors.map(colourFilter(o.filter));
+  const want = colourFilter(o.filter);
+  const okA = A.colors.map((c) => want(c) && (!o.colours || o.colours.has(c)));
+  const okB = B.colors.map((c) => want(c) && (!o.colours || o.colours.has(c)));
   const boxA = lineBox(A, okA), boxB = lineBox(B, okB);
   if (!isFinite(boxA[0]) || !isFinite(boxB[0])) return [];
-  const turns = o.turns ?? turnCandidates(A, B, o.filter);
+  const turns = o.turns ?? turnCandidates(A, B, okA, okB);
   const ks: number[] = [];
   const sizeA = Math.max(boxA[2] - boxA[0], boxA[3] - boxA[1]);
   const sizeB = Math.max(boxB[2] - boxB[0], boxB[3] - boxB[1]);
   // a scale that makes one drawing many times the size of the other is not worth a look
-  for (const k of [...(o.ks ?? []), ...scaleCandidates(A, B, o.filter)])
+  for (const k of [...(o.ks ?? []), ...scaleCandidates(A, B, okA, okB), ...spectrumScales(A, okA, boxA, B, okB, boxB)])
     if (k > 0 && k * sizeA < 5 * sizeB && k * sizeA > sizeB / 8 && !ks.some((q) => Math.abs(Math.log(q / k)) < 0.004)) ks.push(k);
-  const hC = Math.max(2, sizeB / 1000);
-  const hF = Math.max(1, sizeB / 3000);
-  // B's own main direction: its lines are profiled along it (a sheet lying askew has no vertical lines)
-  const thetaB = mainDirection(B, okB);
-  const tB = turned(B, okB, -thetaB, 2 * hF);
-  const specs = new Map<string, { re: Float64Array; im: Float64Array; e: number }>();
-  const found: { T: Mat; v: number; k: number }[] = [];
-  for (const deg of turns) {
-    const tA = turned(A, okA, deg - thetaB, (2 * hF) / Math.max(...ks, 1));
-    (globalThis as { FSV_ALIGN_DEBUG?: (s: string, a: null, b: null) => void }).FSV_ALIGN_DEBUG?.(`turn ${deg.toFixed(2)} frac ${tA.frac.toFixed(3)} x ${tA.pos[0].length} y ${tA.pos[1].length} ks ${ks.map((k) => k.toFixed(4)).join(' ')}`, null, null);
+  const cache = new Map<string, { re: Float64Array; im: Float64Array }>();
+  const found: { T: Mat; v: number; k: number; deg: number; cell: number }[] = [];
+  for (const deg of turns)
     for (const k of ks) {
-      // coarse, with the scale nudged within +-3 % (the line lengths read it only roughly), then finer
-      let best = offsetFor(tA, tB, deg, k, hC, specs, thetaB);
-      let bk = k;
-      for (const f of [-0.03, -0.025, -0.02, -0.015, -0.01, -0.005, 0.005, 0.01, 0.015, 0.02, 0.025, 0.03]) {
-        const r = offsetFor(tA, tB, deg, k * (1 + f), hC, specs, thetaB);
-        if (r.v > best.v) [best, bk] = [r, k * (1 + f)];
-      }
-      let fine = offsetFor(tA, tB, deg, bk, hF, specs, thetaB);
-      let fk = bk;
-      for (const f of [-0.0025, 0.0025]) {
-        const r = offsetFor(tA, tB, deg, bk * (1 + f), hF, specs, thetaB);
-        if (r.v > fine.v) [fine, fk] = [r, bk * (1 + f)];
-      }
-      found.push({ T: fine.T, v: fine.v, k: fk });
-    }
-  }
+      const r = offset2D(A, okA, boxA, deg, k, B, okB, boxB, 256, cache);
+      found.push({ ...r, k, deg });
+    }  // the best few of each turn
   found.sort((p, q) => q.v - p.v);
-  return found.slice(0, o.max ?? 8).map((f) => ({ T: f.T, tol: Math.max(8, 0.002 * f.k * sizeA + 4 * hF), via: 'geometry' as const, support: f.v }));
+  const per = new Map<number, number>();
+  const kept = found.filter((f) => {
+    const n = per.get(f.deg) ?? 0;
+    per.set(f.deg, n + 1);
+    return n < 3;
+  });
+  return kept.slice(0, o.max ?? 12).map((f) => ({ T: f.T, tol: Math.max(8, 2 * f.cell), via: 'geometry' as const, support: f.v }));
 }
 // ---------------------------------------------------------------- the whole search
 export interface SimOpts {
@@ -1060,14 +1119,20 @@ function solveDirected(A: SimSheet, B: SimSheet, o: SimOpts, filter: Filter, cac
       if (results.some((r) => gap(r.T, cd.T, box) < 0.25 * cd.tol)) continue;
       // a candidate that may be tens of px off is first put right by a vote over shifts
       let start = cd.T;
+      let q = score(start, quick, PB, colour, 3);
+      // a candidate that may be tens of px off is put right by votes in patches (wide, then close; a wide
+      // search can be pulled off by a repeating pattern, so the best of the tries, at a quick look, is kept)
       // (labels may be those of the paper's title block, which sits where the paper is, not the building)
       if (cd.tol > 6 || cd.via === 'labels') {
-        start = patchRefine(start, SA, PB, Math.min(250, Math.max(150, 4 * cd.tol)), colour);
-        start = patchRefine(start, SA, PB, 40, colour);
+        for (const rs of [[Math.min(250, Math.max(150, 4 * cd.tol)), 40, 16], [60, 16]]) {
+          let T = cd.T;
+          for (const r of rs) T = patchRefine(T, SA, PB, r, colour);
+          const s = score(T, quick, PB, colour, 3);
+          if (s.n - s.decoy > q.n - q.decoy) [start, q] = [T, s];
+        }
       }
       const dbg = (globalThis as { FSV_ALIGN_DEBUG?: (s: string, T0: Mat, T: Mat | null) => void }).FSV_ALIGN_DEBUG;
-      // a quick look on a few line ends first: most wrong candidates end here
-      const q = score(start, quick, PB, colour, 3);
+      // most wrong candidates end at this quick look
       if (q.n < 12 || q.n < 2 * q.decoy) {
         dbg?.(`${cd.via} support ${cd.support.toFixed(4)} tol ${cd.tol.toFixed(1)}: dropped at a first look (${q.n} vs ${q.decoy} nudged)`, cd.T, start);
         continue;
@@ -1096,7 +1161,7 @@ function solveDirected(A: SimSheet, B: SimSheet, o: SimOpts, filter: Filter, cac
     if (A.labels && B.labels) tryCands(fromLabels(A.labels, B.labels, diagB));
     // the linework alone, unless what is in hand is already clear (twice the bar)
     const j = judge();
-    if (!j || !j.confident || j.b.sc.n < 2 * SIM_MIN) tryCands(fromGeometry(A, B, { filter, ks: o.k0 ? [o.k0] : [], max: 8 }));
+    if (!j || !j.confident || j.b.sc.n < 2 * SIM_MIN) tryCands(fromGeometry(A, B, { filter, ks: o.k0 ? [o.k0] : [], max: 12, colours: sharedColours(A, B, filter) ?? undefined }));
   }
   const j = judge();
   if (!j) return null;
