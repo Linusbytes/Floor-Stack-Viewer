@@ -739,6 +739,33 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
   document.getElementById('help')!.addEventListener('click', (e) => (e.currentTarget as HTMLElement).classList.remove('show'));
 }
 
+// A part of the app loaded on first use (PDF library, export, tutorial) could not be downloaded: say why, once a
+// minute at most, instead of failing silently. On a static host a deploy replaces the hashed files, so a page left
+// open across a deploy asks for names that no longer exist.
+{
+  let said = 0;
+  const chunkError = () => {
+    if (performance.now() - said < 60000) return;
+    said = performance.now();
+    toast(navigator.onLine ? 'Part of the viewer could not be loaded: a newer version may have been published. Reload the page (F5).' : 'Offline: part of the viewer could not be loaded. It is tried again when the connection is back.');
+  };
+  addEventListener('fsv:chunkerror', chunkError);
+  addEventListener('vite:preloadError', chunkError);
+}
+
+// The service worker (dist/sw.js, written by tools/build-pages.mjs) keeps the app and the last good project files and
+// tiles, so the viewer starts when the network is slow or gone and survives a deploy. Registered once the page has
+// loaded and the browser is idle; most of what it stores is already in the browser's cache by then (the files not
+// yet used, about 200 KB compressed, are downloaded). A build without it (dev server, plain `npm run build`)
+// answers 404 and nothing happens.
+if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  addEventListener('load', () => {
+    const go = () => void navigator.serviceWorker.register('./sw.js').catch(() => {});
+    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    setTimeout(() => (ric ? ric(go, { timeout: 10000 }) : go()), 4000);
+  });
+}
+
 applySavedTheme();
 boot().catch((err) => {
   console.error(err);

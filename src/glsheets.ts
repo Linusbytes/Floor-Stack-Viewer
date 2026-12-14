@@ -76,6 +76,10 @@ interface Tile {
 const CHECK_MS = 200;
 /** Frames a tile may stay unwanted while still downloading before its request is dropped (fast pans). */
 const STALE_FRAMES = 45;
+/** A tile request with no answer after this long is ended and tried again (generous: Fast 3G queues many tiles). */
+const TILE_STALL_MS = 45000;
+/** Tries of one failed tile before waiting for the browser to report the connection back. */
+const TILE_RETRIES = 6;
 /** Lowest memScale: below this the sharp pass gives up on a sheet whose patch still does not fit. */
 export const MEM_FLOOR = 0.2;
 /** GPU memory of one tile texture (512 x 512 RGBA + mipmaps), MB */
@@ -186,6 +190,7 @@ export class GLSheets {
     this.canvas = this.newCanvas();
     this.init();
     onLocalRefined((id, level, c, r) => this.refine(id, level, c, r));
+    addEventListener('online', () => this.retryFailed());
   }
 
   private newCanvas(): HTMLCanvasElement {
@@ -350,10 +355,18 @@ export class GLSheets {
     this.tiles.set(key, t);
     const entry = t;
     this.pending++;
+    // a body that stops arriving (a dropped connection that is never reported) is ended, so it can be tried again.
+    // Timed from the response, not the request: on a slow link a request can wait in the browser's queue far longer.
+    let stalled = false;
+    let watchdog = 0;
     // what is on screen now first; tiles fetched ahead (other levels, base pyramid) behind it
     window.fetch(`${this.baseUrl}${sheet.tiles}/${level}/${c}_${r}.${sheet.format}`, { signal: abort.signal, priority: ahead ? 'low' : 'high' } as RequestInit)
       .then((res) => {
-        if (!res.ok) throw new Error(String(res.status));
+        if (!res.ok) throw Object.assign(new Error(String(res.status)), { status: res.status });
+        watchdog = window.setTimeout(() => {
+          stalled = true;
+          abort.abort();
+        }, TILE_STALL_MS);
         return res.blob();
       })
       .then((blob) => createImageBitmap(blob))
@@ -367,14 +380,38 @@ export class GLSheets {
         this.uploads.push(entry);
         this.onLoad();
       })
-      .catch(() => {
+      .catch((err: { status?: number }) => {
+        const dropped = entry.abort === null && !stalled; // cancelled by dropStale (the view moved on)
         entry.state = 3;
         entry.abort = null;
+        // A network failure, a stall or a server error is tried again after a growing pause (1 s, 2 s, 4 s ... 30 s):
+        // the failed tile is forgotten, so the next frame that still shows it asks for it afresh (a coarser tile is
+        // drawn meanwhile). A missing file (404) is not asked for again.
+        if (dropped || err?.status === 404) return;
+        const n = (this.failures.get(key) ?? 0) + 1;
+        this.failures.set(key, n);
+        if (n > TILE_RETRIES) return; // given up until the connection comes back (see 'online' below)
+        window.setTimeout(() => {
+          if (this.tiles.get(key) !== entry) return;
+          this.tiles.delete(key);
+          this.onLoad();
+        }, Math.min(30000, 1000 * 2 ** (n - 1)));
       })
       .finally(() => {
+        clearTimeout(watchdog);
+        if (entry.state !== 3) this.failures.delete(key);
         this.pending--;
       });
     return t;
+  }
+
+  /** failed downloads per tile key (for the pause before the next try) */
+  private failures = new Map<string, number>();
+  /** The connection is back: every tile that failed is asked for again by the next frame that shows it. */
+  private retryFailed(): void {
+    this.failures.clear();
+    for (const [k, t] of [...this.tiles]) if (t.state === 3 && !this.localSheets.has(k.slice(0, k.indexOf('/')))) this.tiles.delete(k);
+    this.onLoad();
   }
 
   /** Cancels downloads of tiles nobody has asked for in a while (the view moved on), so new ones are not queued behind them. */
