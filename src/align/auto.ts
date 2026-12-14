@@ -10,6 +10,8 @@ import { localPreview } from '../local/localsheets.ts';
 import { S, alignMat, compareId, emit, getAlign, levelSettings, pushAlignUndo, referenceId, setAlignAuto, sheetById, toast } from '../state.ts';
 import type { SheetAlign, SheetInfo } from '../types.ts';
 import { MIN_RATIO, MIN_VOTES, SCALE_GUESSES, confident, rotPt, type Found, type Rot, type SearchOpts } from './match.ts';
+import type { PairOpts, PairResult } from './pipeline.ts';
+import type { SimResult } from './similar.ts';
 import { similarity, toSheets, trusted, type PicFound, type PicOpts, type Refined } from './raster.ts';
 import { sheetLinework, type SheetLinework } from './vector.ts';
 
@@ -49,7 +51,7 @@ function call<T>(msg: Record<string, unknown>, transfer: Transferable[] = []): P
 async function lines(sheet: SheetInfo): Promise<SheetLinework> {
   const L = await sheetLinework(S.base, S.project.dpi, sheet);
   if (inWorker.get(sheet.id) !== L) {
-    await call({ kind: 'lines', sheet: sheet.id, L: { segs: L.segs, colorIdx: L.colorIdx, colors: L.colors, unit: L.unit } });
+    await call({ kind: 'lines', sheet: sheet.id, L: { segs: L.segs, colorIdx: L.colorIdx, colors: L.colors, unit: L.unit, labels: L.labels } });
     inWorker.set(sheet.id, L);
   }
   return L;
@@ -89,26 +91,17 @@ export interface AlignOpts {
 }
 
 // ---------------------------------------------------------------- vector
-async function byLinework(sheet: SheetInfo, target: SheetInfo): Promise<Found | null> {
+/**
+ * Where a sheet sits on the target from the linework (pipeline.ts, in the worker): the exact line match, checked
+ * on the line ends, then the similarity search (any scale, any turn) from shared labels or the linework alone.
+ */
+async function byLinework(sheet: SheetInfo, target: SheetInfo): Promise<PairResult | null> {
   const [La, Lb] = await Promise.all([lines(sheet), lines(target)]); // each PDF is read in its own worker: together, not in turn
   if (La.segs.length < 4 * 30 || Lb.segs.length < 4 * 30) return null;
-  const unit = Lb.unit;
   const sa = scaleOf(sheet, La);
   const sb = scaleOf(target, Lb);
-  const k0 = sa && sb ? sa / sb : 1;
-  const others = uniq([1, ...SCALE_GUESSES]).filter((k) => Math.abs(k - k0) > 1e-9);
-  const tries: SearchOpts[] = [
-    { ks: [k0], rots: [0], filters: ['grey', 'colour'], unit, first: true },
-    { ks: [k0], rots: [0], filters: ['all'], unit, first: true },
-    { ks: [k0], rots: [90, 270, 180], filters: ['grey', 'colour'], unit, first: true },
-    { ks: others, rots: [0], filters: ['colour'], unit, first: true },
-    { ks: others.slice(0, 6), rots: [90, 270, 180], filters: ['colour'], unit, first: true },
-  ];
-  for (const o of tries) {
-    const f = await find(sheet.id, target.id, o);
-    if (confident(f)) return f;
-  }
-  return null;
+  const o: PairOpts = { k0: sa && sb ? sa / sb : 1, unit: Lb.unit };
+  return call<PairResult | null>({ kind: 'pair', a: sheet.id, b: target.id, o });
 }
 
 // ---------------------------------------------------------------- raster
@@ -159,6 +152,12 @@ async function byPicture(sheet: SheetInfo, target: SheetInfo): Promise<PicFound 
   return f ? toSheets(f, sa, sb) : null;
 }
 
+/** The relative transform (sheet px -> target px) of an exact match. */
+const relOf = (f: Found): Mat => {
+  const [c, s] = rotPt(f.rot, 1, 0);
+  return [f.k * c, f.k * s, -f.k * s, f.k * c, f.tx, f.ty];
+};
+
 const fromRel = (target: SheetInfo, rel: Mat): SheetAlign => {
   const m = mul(alignMat(target.id), rel);
   return { scale: Math.hypot(m[0], m[1]), rotation: (Math.atan2(m[1], m[0]) * 180) / Math.PI, tx: m[4], ty: m[5] };
@@ -173,17 +172,25 @@ const thin = async (s: SheetInfo): Promise<boolean> => (await sheetLinework(S.ba
 /** picTargets: the sheets to try as pictures when the linework gives nothing (none: linework only). */
 async function alignOne(sheet: SheetInfo, targets: SheetInfo[], picTargets: SheetInfo[]): Promise<AlignReport> {
   let why = 'no matching linework found';
+  let vecUnsure: { r: PairResult; target: SheetInfo } | null = null;
   for (const target of targets) {
     try {
-      const f = await byLinework(sheet, target);
-      if (f) {
-        const al = compose(target, f.k, f.rot, f.tx, f.ty);
-        setAlignAuto(sheet.id, al, { method: f.filter === 'grey' ? 'vector-base' : 'vector-linework', lines: f.votes, nextBest: f.runner, spreadPx: Number(f.spread.toFixed(3)), against: target.id });
-        return { id: sheet.id, ok: true, method: 'linework', against: target.id, lines: f.votes };
+      const r = await byLinework(sheet, target);
+      if (r?.confident) {
+        setAlignAuto(sheet.id, fromRel(target, r.T), { method: r.method, lines: r.lines, nextBest: r.nextBest, spreadPx: r.spreadPx, against: target.id });
+        return { id: sheet.id, ok: true, method: 'linework', against: target.id, lines: r.lines };
       }
+      if (r?.check && (!vecUnsure || r.lines > vecUnsure.r.lines)) vecUnsure = { r, target };
+      if (r) why = 'the linework fits, but not clearly enough';
     } catch (err) {
       why = String((err as Error).message ?? err);
     }
+  }
+  // the linework fits somewhere, if not beyond doubt: placed there, to be looked over (finer than any picture)
+  if (vecUnsure) {
+    const { r, target } = vecUnsure;
+    setAlignAuto(sheet.id, fromRel(target, r.T), { method: 'vector-check', lines: r.lines, nextBest: r.nextBest, spreadPx: r.spreadPx, against: target.id });
+    return { id: sheet.id, ok: true, check: true, method: 'linework', against: target.id, lines: r.lines };
   }
   // scans, photos and image exports (and CAD sheets whose linework did not match): the two pictures themselves
   let unsure: { al: SheetAlign; f: PicFound; target: SheetInfo } | null = null;
@@ -323,7 +330,34 @@ export async function snapAlign(id: string, radiusPx = 150): Promise<boolean> {
     const q = (((Math.round(deg / 90) * 90) % 360) + 360) % 360;
     const [La, Lb] = await Promise.all([lines(sheet), lines(target)]); // each PDF is read in its own worker: together, not in turn
     const square = Math.abs(deg - Math.round(deg / 90) * 90) <= 0.6;
-    if (!square || La.segs.length < 4 * 30 || Lb.segs.length < 4 * 30) {
+    const vector = La.segs.length >= 4 * 30 && Lb.segs.length >= 4 * 30;
+    if (vector) {
+      // the exact offset nearest to here (scale and quarter turn as they are), when the sheet lies square
+      let exact: Found | null = null;
+      if (square) {
+        const nice = uniq([(scaleOf(sheet, La) ?? 1) / (scaleOf(target, Lb) ?? 1), ...SCALE_GUESSES]).find((v) => Math.abs(v / k - 1) < 0.003) ?? k;
+        const o: SearchOpts = { ks: [nice], rots: [q as Rot], filters: ['colour', 'all'], unit: Lb.unit, near: [rel[4], rel[5]], radius: radiusPx, minVotes: 8, minRatio: 1.3, first: true };
+        const f = await find(sheet.id, target.id, o);
+        if (f && confident(f, 8, 1.3)) exact = f;
+      }
+      // then the line ends, from there or from where the sheet is now: scale and turn free (any angle)
+      const seed: Mat = exact ? relOf(exact) : rel;
+      const r = await call<SimResult | null>({ kind: 'refine', a: sheet.id, b: target.id, T: seed, tol: exact ? 3 : Math.min(radiusPx, 60) });
+      if (r?.confident || exact) {
+        pushAlignUndo();
+        const before = getAlign(sheet.id);
+        const al = r?.confident ? fromRel(target, r.T) : compose(target, exact!.k, exact!.rot, exact!.tx, exact!.ty);
+        if (r?.confident) setAlignAuto(sheet.id, al, { method: 'vector-snap', lines: r.n, nextBest: Math.max(r.runner, r.decoy), spreadPx: Number(r.rms.toFixed(3)), against: target.id });
+        else setAlignAuto(sheet.id, al, { method: 'vector-snap', lines: exact!.votes, nextBest: exact!.runner, spreadPx: Number(exact!.spread.toFixed(3)), against: target.id });
+        toast(`Snapped onto ${target.id}: moved ${Math.hypot(al.tx - before.tx, al.ty - before.ty).toFixed(1)} px · ${r?.confident ? `${r.n} line ends agree` : `${exact!.votes} matching lines`}`);
+        return true;
+      }
+      if (square) {
+        toast(`No clear match within ${Math.round(radiusPx)} px of here: move the sheet closer, or use control points`);
+        return false;
+      }
+    }
+    if (!square || !vector) {
       // a scan or picture (or a sheet lying askew): the two pictures, block by block, from where the sheet is now
       const [sa, sb] = await Promise.all([picture(sheet), picture(target)]);
       const T = mul([sb, 0, 0, sb, 0, 0], mul(rel, [1 / sa, 0, 0, 1 / sa, 0, 0]));
@@ -340,20 +374,7 @@ export async function snapAlign(id: string, radiusPx = 150): Promise<boolean> {
       toast(`Snapped onto ${target.id} by picture: moved ${Math.hypot(al.tx - before.tx, al.ty - before.ty).toFixed(1)} px · ${Math.round(r.agree)} areas agree`);
       return true;
     }
-    // a scale within 0.3 % of a round ratio is meant to be that ratio
-    const nice = uniq([(scaleOf(sheet, La) ?? 1) / (scaleOf(target, Lb) ?? 1), ...SCALE_GUESSES]).find((v) => Math.abs(v / k - 1) < 0.003) ?? k;
-    const o: SearchOpts = { ks: [nice], rots: [q as Rot], filters: ['colour', 'all'], unit: Lb.unit, near: [rel[4], rel[5]], radius: radiusPx, minVotes: 8, minRatio: 1.3, first: true };
-    const f = await find(sheet.id, target.id, o);
-    if (!f || !confident(f, 8, 1.3)) {
-      toast(`No clear match within ${Math.round(radiusPx)} px of here: move the sheet closer, or use control points`);
-      return false;
-    }
-    pushAlignUndo();
-    const before = getAlign(sheet.id);
-    const al = compose(target, f.k, f.rot, f.tx, f.ty);
-    setAlignAuto(sheet.id, al, { method: 'vector-snap', lines: f.votes, nextBest: f.runner, spreadPx: Number(f.spread.toFixed(3)), against: target.id });
-    toast(`Snapped onto ${target.id}: moved ${Math.hypot(al.tx - before.tx, al.ty - before.ty).toFixed(1)} px · ${f.votes} matching lines`);
-    return true;
+    return false;
   } catch (err) {
     toast(`Snap failed: ${(err as Error).message}`);
     return false;
