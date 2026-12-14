@@ -80,9 +80,10 @@ if (missing.length) {
 //   page (index.html)      network first; after 3 s, or when the network fails or answers an error, the last good copy
 //   assets/* (hashed)      from its cache (a name never changes meaning); those of this and the previous build are
 //                          kept, so a tab still open on the previous build finds its files
-//   *.json, *.csv, tiles   network first (project files give up after 4 s), the last good copy when the network fails;
+//   *.json, *.csv          network first (project files give up after 4 s), the last good copy when the network fails;
 //                          a 404 is passed on as it is (a file removed from the server is not brought back)
-//   PDFs                   not touched (pdf.js reads them in ranges)
+//   tiles, PDFs            not touched: tiles go through the browser's own cache (through this worker they loaded
+//                          2 to 3 s slower), PDFs are read by pdf.js in ranges
 // It takes over at once (skipWaiting): the page and its assets of one build always come together from the network or
 // from the cache, and assets of the previous build stay available.
 const assetsDir = path.join(dist, 'assets');
@@ -173,12 +174,27 @@ async function data(e, ms) {
     const net = fetch(e.request);
     const r = ms ? await Promise.race([net, timeout(ms)]) : await net;
     if (r && r.status < 500) {
-      if (r.ok) e.waitUntil(cache.delete(key).then(() => cache.put(key, r.clone())).then(() => ++puts % 200 === 0 && trim(cache)));
+      if (r.ok) {
+        const copy = r.clone(); // now: once the page has read the body it can no longer be copied
+        e.waitUntil(cache.put(key, copy).then(() => ++puts % 200 === 0 && trim(cache)).catch(() => {}));
+      }
       return r;
     }
-    if (!r) e.waitUntil(net.then((x) => x.ok && cache.put(key, x.clone())).catch(() => {}));
     const hit = await cache.match(key);
-    return hit || (r ? r : await net);
+    if (!r) {
+      // slower than ms: the last good copy now, and the network's answer kept for next time
+      if (hit) {
+        e.waitUntil(net.then((x) => x.ok && cache.put(key, x)).catch(() => {}));
+        return hit;
+      }
+      const x = await net;
+      if (x.ok) {
+        const copy = x.clone();
+        e.waitUntil(cache.put(key, copy).catch(() => {}));
+      }
+      return x;
+    }
+    return hit || r; // a server error: the last good copy if there is one
   } catch (err) {
     const hit = await cache.match(key);
     if (hit) return hit;
@@ -193,7 +209,6 @@ self.addEventListener('fetch', (e) => {
   if (req.mode === 'navigate') {
     if (p === '' || p === 'index.html') e.respondWith(page(e));
   } else if (p.startsWith('assets/')) e.respondWith(asset(e));
-  else if (/\\/tiles\\//.test(p)) e.respondWith(data(e, 0));
   else if (/\\.(json|csv)$/i.test(p)) e.respondWith(data(e, 4000));
 });
 `;
