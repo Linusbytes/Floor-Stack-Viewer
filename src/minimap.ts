@@ -40,7 +40,15 @@ let vh = 0;
 let sw = 0;
 let sh = 0;
 /** the focus level's previews (and the ghost levels', if asked for), drawn once per level / sheet-set / alignment / size change */
-const base = document.createElement('canvas');
+let base = document.createElement('canvas');
+/**
+ * The overview picture of each floor, kept once painted (a few hundred px each), and those of the floors
+ * next to the focus painted while the browser is idle. Painting one (previews multiplied over each other) and
+ * then copying it made the GPU finish that work on the spot: about 34 ms per floor change with three stacks.
+ */
+const bases = new Map<string, HTMLCanvasElement>();
+const BASES_MAX = 24;
+let idleQueued = 0;
 const scratch = document.createElement('canvas');
 let baseSig = '';
 let topSig = '';
@@ -57,31 +65,61 @@ let fadeTimer = 0;
 
 const L = (): LocatorSettings => S.settings.locator;
 
-const previews = new Map<string, { img: HTMLImageElement; ok: boolean }>();
+/**
+ * Widest copy of a sheet's picture the overview keeps, px. The previews are 1600 px wide; painting three of
+ * them full size, with high-quality smoothing, cost about 60 ms on every floor change (measured, three stacks).
+ */
+const PREVIEW_MAX = 960;
+type Preview = { img: HTMLImageElement; ok: boolean; small: ImageBitmap | null };
+const previews = new Map<string, Preview>();
 /** A sheet's file was replaced or removed: its overview picture is read again. */
 export function forgetMinimapPreview(id: string): void {
+  previews.get(id)?.small?.close();
   previews.delete(id);
+  bases.clear();
   baseSig = topSig = '';
   schedule();
 }
 function preview(sheet: SheetInfo): HTMLImageElement | null {
+  return previewEntry(sheet)?.img ?? null;
+}
+/** The picture to paint a sheet with, `need` px wide on the overview: the small copy when it is wide enough. */
+function previewSource(sheet: SheetInfo, need: number): { src: CanvasImageSource; w: number } | null {
+  const p = previewEntry(sheet);
+  if (!p) return null;
+  if (p.small && p.small.width >= Math.min(need, p.img.naturalWidth) * 0.98) return { src: p.small, w: p.small.width };
+  return { src: p.img, w: p.img.naturalWidth };
+}
+function previewEntry(sheet: SheetInfo): Preview | null {
   let p = previews.get(sheet.id);
   if (!p) {
     const img = new Image();
-    const made: { img: HTMLImageElement; ok: boolean } = { img, ok: false };
+    const made: Preview = { img, ok: false, small: null };
     p = made;
     previews.set(sheet.id, made);
     img.decoding = 'async';
     img.onload = () => {
-      made.ok = true;
-      schedule();
+      // the small copy is made off the main thread, once; until it is ready (or if it fails) the picture itself is used
+      const w = Math.min(PREVIEW_MAX, img.naturalWidth);
+      const h = Math.max(1, Math.round((img.naturalHeight * w) / img.naturalWidth));
+      createImageBitmap(img, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' })
+        .then((bmp) => {
+          if (previews.get(sheet.id) !== made) return bmp.close();
+          made.small = bmp;
+        })
+        .catch(() => {})
+        .finally(() => {
+          made.ok = true;
+          baseSig = '';
+          schedule();
+        });
     };
     // tiles/<id>/tiles_files -> tiles/<id>/preview.jpg (an uploaded drawing: made from its file)
     // (a small picture made off the main thread, the size of a project sheet's preview.jpg: localsheets.ts localThumb)
     if (sheet.local) void localThumb(sheet).then((u) => (img.src = u)).catch(() => {});
     else img.src = S.base + sheet.tiles.replace(/[^/]+\/?$/, 'preview.jpg');
   }
-  return p.ok ? p.img : null;
+  return p.ok ? p : null;
 }
 
 /** M: collapse the locator to its icon, or restore it where and as it was. */
@@ -127,14 +165,43 @@ function layout(open: boolean): void {
   root.style.setProperty('--op', String(l.opacity));
 }
 
+/** The painted overview picture for a signature: kept from before, or painted now. */
+function baseFor(sig: string, W: number, H: number, k: number, here: SheetInfo[], ghosts: number[]): HTMLCanvasElement {
+  let cnv = bases.get(sig);
+  if (cnv) {
+    bases.delete(sig); // most recently used last
+    bases.set(sig, cnv);
+    return cnv;
+  }
+  cnv = document.createElement('canvas');
+  cnv.width = W;
+  cnv.height = H;
+  const b = cnv.getContext('2d')!;
+  b.fillStyle = '#ffffff';
+  b.fillRect(0, 0, W, H);
+  b.imageSmoothingQuality = 'high';
+  if (ghosts.length) {
+    b.globalCompositeOperation = 'multiply';
+    b.globalAlpha = GHOST_ALPHA;
+    for (const i of ghosts) paintSheets(b, sheetsAt(i), k);
+    b.globalAlpha = 1;
+  }
+  b.globalCompositeOperation = 'multiply';
+  paintSheets(b, here, k);
+  b.globalCompositeOperation = 'source-over';
+  bases.set(sig, cnv);
+  while (bases.size > BASES_MAX) bases.delete(bases.keys().next().value!);
+  return cnv;
+}
+
 function paintSheets(c: CanvasRenderingContext2D, sheets: SheetInfo[], k: number): void {
   for (const s of sheets) {
-    const img = preview(s);
-    if (!img) continue;
     const m = alignMat(s.id);
-    const f = s.width / img.naturalWidth; // preview px -> sheet px
+    const pic = previewSource(s, s.width * k * Math.hypot(m[0], m[1]));
+    if (!pic) continue;
+    const f = s.width / pic.w; // preview px -> sheet px
     c.setTransform(k * m[0] * f, k * m[1] * f, k * m[2] * f, k * m[3] * f, k * (m[4] - box!.x0), k * (m[5] - box!.y0));
-    c.drawImage(img, 0, 0);
+    c.drawImage(pic.src, 0, 0);
   }
   c.setTransform(1, 0, 0, 1, 0, 0);
 }
@@ -187,25 +254,28 @@ function draw(): void {
   for (const d of [-1, 1]) if (S.levels[S.focus + d]) sheetsAt(S.focus + d).forEach(preview);
   // the ghost levels of the depth window, only if asked for (their previews are not even fetched otherwise)
   const ghosts = l.ghosts ? S.levels.map((_, i) => i).filter((i) => isGhost(i)) : [];
-  const sig = [W, H, box.x0, box.y0, k, sheetsSig(here), ...ghosts.map((i) => `g${i}:${sheetsSig(sheetsAt(i))}`)].join('|');
+  const sigOf = (level: number, gh: number[]) => [W, H, box!.x0, box!.y0, k, sheetsSig(sheetsAt(level)), ...gh.map((i) => `g${i}:${sheetsSig(sheetsAt(i))}`)].join('|');
+  const sig = sigOf(S.focus, ghosts);
   if (sig !== baseSig) {
     baseSig = sig;
     topSig = '';
-    base.width = W;
-    base.height = H;
-    const b = base.getContext('2d')!;
-    b.fillStyle = '#ffffff';
-    b.fillRect(0, 0, W, H);
-    b.imageSmoothingQuality = 'high';
-    if (ghosts.length) {
-      b.globalCompositeOperation = 'multiply';
-      b.globalAlpha = GHOST_ALPHA;
-      for (const i of ghosts) paintSheets(b, sheetsAt(i), k);
-      b.globalAlpha = 1;
+    base = baseFor(sig, W, H, k, here, ghosts);
+  }
+  // the floors next to this one, painted ahead while nothing else is going on (without ghost levels: those
+  // depend on the focus, and are painted when the floor is shown)
+  if (!ghosts.length && !idleQueued) {
+    const todo = [-1, 1].map((d) => S.focus + d).filter((i) => S.levels[i] !== undefined && sheetsAt(i).every((s) => preview(s)));
+    const want = todo.map((i) => ({ i, sig: sigOf(i, []) })).filter((x) => !bases.has(x.sig));
+    if (want.length) {
+      const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 200));
+      idleQueued = ric(
+        () => {
+          idleQueued = 0;
+          for (const x of want) if (!bases.has(x.sig)) baseFor(x.sig, W, H, k, sheetsAt(x.i), []);
+        },
+        { timeout: 2000 },
+      );
     }
-    b.globalCompositeOperation = 'multiply';
-    paintSheets(b, here, k);
-    b.globalCompositeOperation = 'source-over';
   }
 
   const sel = riserByKey(S.selected);
@@ -565,11 +635,12 @@ export function initMinimap(canvas: HTMLCanvasElement): void {
   // A GPU reset wipes canvases (2D canvases live on the GPU too): repaint from scratch when one is back,
   // and when the tab is shown again (the browser may have dropped its GPU memory while hidden).
   const repaint = () => {
+    bases.clear(); // their GPU memory may be gone
     baseSig = '';
     topSig = '';
     schedule();
   };
-  for (const c of [cv, base]) c.addEventListener('contextrestored', repaint);
+  cv.addEventListener('contextrestored', repaint);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && repaint());
   on('rail', schedule);
   on('panels', schedule);
