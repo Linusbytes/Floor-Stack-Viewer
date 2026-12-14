@@ -9,12 +9,26 @@ import type { SheetInfo } from './types.ts';
 type PdfJs = typeof import('pdfjs-dist');
 export type PdfDoc = Awaited<ReturnType<PdfJs['getDocument']>['promise']>;
 
+/** Tells the page (main.ts) that a part of the app could not be downloaded: offline, or a newer version was published. */
+export function reportChunkError(err: unknown): void {
+  dispatchEvent(new CustomEvent('fsv:chunkerror', { detail: err }));
+}
+
 let lib: Promise<PdfJs> | null = null;
 export function pdfjs(): Promise<PdfJs> {
-  lib ??= import('pdfjs-dist').then((l) => {
-    l.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
-    return l;
-  });
+  lib ??= import('pdfjs-dist').then(
+    (l) => {
+      l.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
+      return l;
+    },
+    (err) => {
+      // a dropped connection (or a deploy that replaced the file) must not disable the sharp pass for the rest of
+      // the session: the next call asks again
+      lib = null;
+      reportChunkError(err);
+      throw err;
+    },
+  );
   return lib;
 }
 
