@@ -72,6 +72,8 @@ interface Tile {
   ahead: number;
 }
 
+/** Uploaded tiles are drawn at once and confirmed with the GPU (getError, which can stall) at most this often, ms. */
+const CHECK_MS = 200;
 /** Frames a tile may stay unwanted while still downloading before its request is dropped (fast pans). */
 const STALE_FRAMES = 45;
 /** Lowest memScale: below this the sharp pass gives up on a sheet whose patch still does not fit. */
@@ -296,6 +298,8 @@ export class GLSheets {
     this.uploads = [];
     this.unconfirmed = [];
     this.fence = null;
+    clearTimeout(this.checkTimer);
+    this.checkTimer = 0;
     this.patches.clear();
     this.shelf.clear();
     this.onGpu = 0;
@@ -388,100 +392,140 @@ export class GLSheets {
     }
   }
 
-  /** uploaded in the last frame and not yet confirmed by the GPU (see upload) */
+  /** uploaded and already drawn, not yet confirmed by the GPU (see upload) */
   private unconfirmed: { t: Tile; tex: WebGLTexture; replaces: boolean }[] = [];
   private oddErrors = 0;
-  /** WebGL 2: signals when the GPU has finished the unconfirmed batch, so asking about it does not wait */
+  /** WebGL 2: signals when the GPU has finished the latest uploads, so asking about them does not wait */
   private fence: WebGLSync | null = null;
   private fenceWaits = 0;
+  /** when the uploads were last confirmed (getError), and the timer that brings the next confirmation */
+  private lastCheck = 0;
+  private checkTimer = 0;
 
   /**
-   * Uploads decoded tiles for up to `budgetMs`, and confirms those of the frame before.
+   * Uploads decoded tiles for up to `budgetMs`, and confirms earlier uploads at most every CHECK_MS.
    *
    * WebGL reports a texture the GPU did not take only through getError(), and a failed texture samples as
-   * black, so every upload has to be checked. But getError() waits for the GPU process to finish what it was
-   * sent: asked straight after each upload (as it was, twice a tile) the waiting cost as much as the uploads.
-   * So a batch is uploaded in one frame and asked about in a later one, once a fence placed after it says the
-   * GPU has finished (WebGL 1 has no fences: there it is asked at the start of the next frame). Its tiles are
-   * drawn from then on: a tile appears a frame or two later and no frame waits for the GPU.
+   * black. But getError() waits for the GPU process to finish what it was sent: even after a fence said the
+   * uploads were done, a single call was measured at 249 ms with three stacks shown (stack flips, zoom). So
+   * a tile is drawn as soon as it is uploaded, and the uploads since the last check are confirmed together,
+   * at most every CHECK_MS and once the latest fence has passed (WebGL 1 has no fences: there it is asked when
+   * CHECK_MS is up). If the GPU did not take them, they are dropped and asked for again: a coarser tile shows
+   * meanwhile, so a tile may flash dark for a moment, but none stays black.
    */
   private upload(budgetMs: number): void {
     const gl = this.gl!;
-    if (this.unconfirmed.length && this.fence) {
-      const g2 = gl as WebGL2RenderingContext;
-      // not finished yet: look again next frame (after half a second of that, ask anyway)
-      if (g2.clientWaitSync(this.fence, 0, 0) === g2.TIMEOUT_EXPIRED && ++this.fenceWaits < 30) {
-        this.onLoad();
-        return;
-      }
-      g2.deleteSync(this.fence);
-      this.fence = null;
-    }
     if (this.unconfirmed.length) {
-      const batch = this.unconfirmed;
-      this.unconfirmed = [];
-      const err = gl.getError();
-      const lost = gl.isContextLost();
-      if (err !== gl.NO_ERROR || lost) {
-        // none of the batch is kept: the tiles are forgotten, fetched again (from the browser cache) and tried later
-        for (const { t, tex, replaces } of batch) {
-          gl.deleteTexture(tex);
-          if (!replaces && this.tiles.get(t.key) === t) {
-            t.state = 3;
-            this.tiles.delete(t.key);
-          }
+      const now = performance.now();
+      let ready = now - this.lastCheck >= CHECK_MS;
+      if (ready && this.fence) {
+        const g2 = gl as WebGL2RenderingContext;
+        // not finished yet: look again next frame (after half a second of that, ask anyway)
+        if (g2.clientWaitSync(this.fence, 0, 0) === g2.TIMEOUT_EXPIRED && ++this.fenceWaits < 30) {
+          ready = false;
+          this.onLoad();
+        } else {
+          g2.deleteSync(this.fence);
+          this.fence = null;
         }
-        // out of memory: keep less from now on. Another error may have come from a draw call in between: the
-        // batch is simply tried again, and only if that keeps happening is it treated as a lack of memory.
-        if (lost || err === gl.OUT_OF_MEMORY || ++this.oddErrors >= 3) {
-          this.oddErrors = 0;
-          this.lowMemory(err === gl.OUT_OF_MEMORY ? 'GPU out of memory' : `WebGL error ${err}`);
-        }
-      } else {
-        this.oddErrors = 0;
-        for (const { t, tex, replaces } of batch) {
-          if (this.tiles.get(t.key) !== t) {
-            gl.deleteTexture(tex); // the sheet was removed meanwhile
-            continue;
-          }
-          if (replaces) gl.deleteTexture(t.tex);
-          else {
-            t.state = 2;
-            this.onGpu++;
-          }
-          t.tex = tex;
-        }
-        this.gen++;
+      }
+      if (ready) this.confirm(gl, now);
+      else if (!this.checkTimer && now - this.lastCheck < CHECK_MS) {
+        this.checkTimer = window.setTimeout(() => {
+          this.checkTimer = 0;
+          this.onLoad();
+        }, Math.max(0, CHECK_MS - (now - this.lastCheck)));
       }
     }
     const t0 = performance.now();
-    const made: { t: Tile; tex: WebGLTexture; replaces: boolean }[] = [];
-    while (this.uploads.length && (made.length < 2 || performance.now() - t0 < budgetMs)) {
+    let made = 0;
+    while (this.uploads.length && (made < 2 || performance.now() - t0 < budgetMs)) {
       const t = this.uploads.shift()!;
       // state 2 with a bitmap: a tile first shown enlarged, now rendered from the file, takes the old one's place
       const replaces = t.state === 2 && !!t.bmp;
       const src = replaces || t.state === 1 ? t.bmp : null;
       if (!src) continue;
-      const tex = gl.createTexture();
+      const tex = this.tiles.get(t.key) === t ? gl.createTexture() : null; // a tile dropped meanwhile is not uploaded
       if (tex) this.fill(gl, tex, src);
       src.close();
       t.bmp = null;
-      if (tex) made.push({ t, tex, replaces });
-      else if (!replaces) {
+      if (tex) {
+        made++;
+        if (replaces) {
+          // the old picture stays until the new one is confirmed
+          this.unconfirmed.push({ t, tex, replaces });
+        } else {
+          t.tex = tex;
+          t.state = 2;
+          this.onGpu++;
+          this.unconfirmed.push({ t, tex, replaces });
+        }
+      } else if (!replaces) {
         t.state = 3;
         this.tiles.delete(t.key);
       }
     }
-    this.unconfirmed = made;
-    if (made.length && this.gl2) {
-      const g2 = gl as WebGL2RenderingContext;
-      this.fence = g2.fenceSync(g2.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      this.fenceWaits = 0;
-      gl.flush();
+    if (made) {
+      this.gen++;
+      if (this.gl2) {
+        const g2 = gl as WebGL2RenderingContext;
+        if (this.fence) g2.deleteSync(this.fence);
+        this.fence = g2.fenceSync(g2.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        this.fenceWaits = 0;
+        gl.flush();
+      }
     }
-    if (this.uploads.length || made.length) this.onLoad();
+    if (this.uploads.length) this.onLoad();
+    else if (made && this.fence) this.onLoad(); // next frame looks at the fence
   }
 
+  /** Asks the GPU whether the uploads since the last check were taken; those it did not take are dropped. */
+  private confirm(gl: WebGLRenderingContext | WebGL2RenderingContext, now: number): void {
+    const batch = this.unconfirmed;
+    this.unconfirmed = [];
+    this.lastCheck = now;
+    clearTimeout(this.checkTimer);
+    this.checkTimer = 0;
+    const err = gl.getError();
+    const lost = gl.isContextLost();
+    if (err !== gl.NO_ERROR || lost) {
+      // none of the batch is kept: the tiles are forgotten, fetched again (from the browser cache) and tried later
+      for (const { t, tex, replaces } of batch) {
+        if (replaces) {
+          gl.deleteTexture(tex);
+          continue;
+        }
+        if (this.tiles.get(t.key) === t && t.tex === tex) {
+          gl.deleteTexture(tex);
+          this.onGpu--;
+          t.state = 3;
+          this.tiles.delete(t.key);
+        } // else evicted or removed meanwhile: its texture is already gone
+      }
+      this.gen++;
+      this.onLoad(); // the next frame asks for the dropped tiles again and draws coarser ones meanwhile
+      // out of memory: keep less from now on. Another error may have come from a draw call in between: the
+      // batch is simply tried again, and only if that keeps happening is it treated as a lack of memory.
+      if (lost || err === gl.OUT_OF_MEMORY || ++this.oddErrors >= 3) {
+        this.oddErrors = 0;
+        this.lowMemory(err === gl.OUT_OF_MEMORY ? 'GPU out of memory' : `WebGL error ${err}`);
+      }
+      return;
+    }
+    this.oddErrors = 0;
+    let swapped = false;
+    for (const { t, tex, replaces } of batch) {
+      if (!replaces) continue;
+      if (this.tiles.get(t.key) !== t || t.state !== 2) {
+        gl.deleteTexture(tex); // the tile was removed meanwhile
+        continue;
+      }
+      gl.deleteTexture(t.tex);
+      t.tex = tex;
+      swapped = true;
+    }
+    if (swapped) this.gen++;
+  }
   /**
    * Uploads a picture as a texture, or returns null if the GPU did not take it (out of memory, lost
    * context). WebGL reports such a failure only through getError(); the texture is then "incomplete"
