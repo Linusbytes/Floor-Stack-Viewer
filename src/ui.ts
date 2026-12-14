@@ -736,10 +736,24 @@ export function updateStatus(): void {
 // The Layers pane is rebuilt whole on every change of state. While it is closed or another pane is showing
 // that work is skipped: opening it announces 'panels' again, and it is built then.
 let panelsBuilt = false;
+let panelsQueued = false;
 function renderPanels(): void {
   document.body.dataset.mode = S.mode;
   renderAlign(); // the alignment window is its own: it follows the mode whichever pane shows
   if (panelsBuilt && (document.body.dataset.side === 'closed' || currentTab() !== 'stack')) return;
+  if (!panelsBuilt) return buildPanels();
+  // about 23 ms with three stacks: rebuilt after the next paint, so a stack flip or a toggle shows on the plan first
+  if (panelsQueued) return;
+  panelsQueued = true;
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      panelsQueued = false;
+      if (document.body.dataset.side === 'closed' || currentTab() !== 'stack') return;
+      buildPanels();
+    }, 0),
+  );
+}
+function buildPanels(): void {
   panelsBuilt = true;
   const side = $('side-stack');
   const openState = new Map<string, boolean>();
