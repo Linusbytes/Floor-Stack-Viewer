@@ -226,8 +226,28 @@ unless *Flatten* is chosen.)
 The Add, Import and Export windows can be resized at their bottom right corner (the width is
 remembered) and show each file name in full, wrapped if needed; hovering shows it too.
 
-Automatic placing tries the linework first (vector PDFs). A scan, a photo or a PDF whose linework
-does not match is placed **by picture** (`src/align/raster.ts`): the ink is separated from the
+Automatic placing tries the linework first (vector PDFs), in a background worker
+(`src/align/pipeline.ts`):
+
+1. The exact line match (`src/align/match.ts`) at the stated drawing scale, quarter turns and round
+   scale ratios. It is checked on the line ends; when they show it is a little off (a scale not quite
+   round, a turn of a fraction of a degree), the refined placement is used instead.
+2. When that finds nothing it trusts: the **similarity search** (`src/align/similar.ts`), for sheets
+   plotted at any scale (fit to page, 0.3x to 6x and beyond), turned by any angle and moved anywhere.
+   Candidates come from the text labels the two sheets share (pairs of labels, so a few moved or
+   mistyped ones do not matter) and, for sheets with few or no labels, from the linework alone (the
+   turn from the line directions, the scale from the line lengths, the offset from where the lines
+   lie). Each is refined on the ends of the lines of the same colour that fall on each other.
+   A placement is trusted only when many line ends agree to a fraction of a pixel, far more than at
+   the same placement nudged by a few pixels or at any other placement tried. The status then reads
+   *auto, scale and turn fitted, N line ends agree*; when the fit is plausible but not clear enough
+   it is placed and marked *auto, by linework: look it over*.
+
+`node tools/bench-align.mjs` measures this against ground truth on the sheets of a project
+(as given, randomly scaled, turned and moved copies with and without their labels, and the
+fit-to-page originals of re-plotted layouts).
+
+A scan, a photo or a PDF whose linework does not match is placed **by picture** (`src/align/raster.ts`): the ink is separated from the
 paper (shading, grey paper and white-on-black are handled), the skew is measured to about 0.01°,
 scale and quarter turns are searched, and the result is refined from many small areas of the plan
 that must agree with each other. The alignment window then says one of:
@@ -240,7 +260,8 @@ that must agree with each other. The alignment window then says one of:
 
 It fits position, rotation and one scale. A photo taken at an angle (perspective) is not
 corrected. It takes about 2 to 12 s per sheet. *Snap* in the alignment window refines a scan the
-same way from where it lies.
+same way from where it lies; on a vector sheet it refines scale, turn and offset on the line ends from
+where the sheet lies, at any angle.
 
 ### Manual alignment (`A`)
 

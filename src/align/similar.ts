@@ -305,6 +305,130 @@ export function icp(T0: Mat, A: Pts, B: Pts, o: IcpOpts): Fit | null {
   return last;
 }
 
+/**
+ * The offset (target px, within r) by which a roughly right placement is off: every line end of A votes for
+ * the shift to each line end of B of its colour near where it lands; the shift most agree on wins. Corrects
+ * a candidate that is tens of px off before the closing refinement, which only reaches a few tolerances.
+ */
+export function localShift(T: Mat, A: Pts, B: Pts, r: number, colour: boolean, bin = 2, maxA = 2500): { T: Mat; votes: number; runner: number } {
+  const S = sample(A, maxA);
+  const G = gridOf(B, cellFor(r), colour);
+  const cell = G.cell;
+  const nb = Math.ceil(r / bin);
+  const w = 2 * nb + 1;
+  const votes = new Float32Array(w * w);
+  const r2 = r * r;
+  for (let i = 0; i < S.n; i++) {
+    const X = T[0] * S.x[i] + T[2] * S.y[i] + T[4];
+    const Y = T[1] * S.x[i] + T[3] * S.y[i] + T[5];
+    const gx = Math.floor((X - G.ox) / cell), gy = Math.floor((Y - G.oy) / cell);
+    if (gx < 1 || gy < 1 || gx > 2097000 || gy > 2097000) continue;
+    const col = colour ? S.c[i] : 0;
+    for (let ox = -1; ox <= 1; ox++)
+      for (let oy = -1; oy <= 1; oy++) {
+        const list = G.map.get(gkey(col, gx + ox, gy + oy));
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const dx = B.x[list[k]] - X, dy = B.y[list[k]] - Y;
+          if (dx * dx + dy * dy > r2) continue;
+          votes[(Math.round(dy / bin) + nb) * w + Math.round(dx / bin) + nb]++;
+        }
+      }
+  }
+  // the peak after pooling each bin with its neighbours, then the mean shift around it
+  let best = -1, bi = 0, bj = 0;
+  for (let j = 1; j < w - 1; j++)
+    for (let i = 1; i < w - 1; i++) {
+      let s = 0;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) s += votes[(j + a) * w + i + b];
+      if (s > best) [best, bi, bj] = [s, i, j];
+    }
+  let sx = 0, sy = 0, sw = 0;
+  for (let a = -1; a <= 1; a++)
+    for (let b = -1; b <= 1; b++) {
+      const v = votes[(bj + a) * w + bi + b];
+      sx += v * (bi + b - nb) * bin;
+      sy += v * (bj + a - nb) * bin;
+      sw += v;
+    }
+  if (!sw) return { T, votes: 0, runner: 0 };
+  // the best clearly different shift, pooled the same way
+  let runner = 0;
+  for (let j = 1; j < w - 1; j++)
+    for (let i = 1; i < w - 1; i++) {
+      if (Math.abs(i - bi) <= 3 && Math.abs(j - bj) <= 3) continue;
+      let s = 0;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) s += votes[(j + a) * w + i + b];
+      if (s > runner) runner = s;
+    }
+  return { T: [T[0], T[1], T[2], T[3], T[4] + sx / sw, T[5] + sy / sw], votes: best, runner };
+}
+
+/**
+ * Puts right a placement that is roughly right (scale within a per cent or two, turn within a degree, offset
+ * within r): the shift is voted for in each of a grid of patches of A, and a similarity is fitted to where the
+ * patches say they belong (pairs of patches, the fit most agree with, then least squares). A placement whose
+ * scale or turn is a little off is off by different amounts in different patches; this reads both.
+ */
+export function patchRefine(T: Mat, A: Pts, B: Pts, r: number, colour: boolean): Mat {
+  const nx = 4, ny = 4;
+  const w = (A.maxX - A.minX) / nx || 1, h = (A.maxY - A.minY) / ny || 1;
+  const cells: number[][] = Array.from({ length: nx * ny }, () => []);
+  for (let i = 0; i < A.n; i++) {
+    const cx = Math.min(nx - 1, Math.floor((A.x[i] - A.minX) / w));
+    const cy = Math.min(ny - 1, Math.floor((A.y[i] - A.minY) / h));
+    cells[cy * nx + cx].push(i);
+  }
+  const src: number[] = [], dst: number[] = [], wt: number[] = [];
+  for (const idx of cells) {
+    if (idx.length < 40) continue;
+    const P = pts(Float64Array.from(idx.map((i) => A.x[i])), Float64Array.from(idx.map((i) => A.y[i])), Int32Array.from(idx.map((i) => A.c[i])));
+    const s = localShift(T, P, B, r, colour, 2, 900);
+    if (s.votes < 12 || s.votes < 1.4 * s.runner) continue;
+    // the patch's middle, and where the shift puts it
+    let mx = 0, my = 0;
+    for (const i of idx) {
+      mx += A.x[i];
+      my += A.y[i];
+    }
+    mx /= idx.length;
+    my /= idx.length;
+    src.push(mx, my);
+    dst.push(...apply(s.T, [mx, my]));
+    wt.push(s.votes);
+  }
+  const n = wt.length;
+  if (n === 0) return T;
+  if (n < 3) {
+    // too few patches to read scale and turn: the best one's shift
+    let b = 0;
+    for (let k = 1; k < n; k++) if (wt[k] > wt[b]) b = k;
+    const p = apply(T, [src[2 * b], src[2 * b + 1]]);
+    return [T[0], T[1], T[2], T[3], T[4] + dst[2 * b] - p[0], T[5] + dst[2 * b + 1] - p[1]];
+  }
+  const tol = Math.max(4, r / 20);
+  let best: number[] = [];
+  for (let p = 0; p < n; p++)
+    for (let q = p + 1; q < n; q++) {
+      const M = simFrom2(src[2 * p], src[2 * p + 1], src[2 * q], src[2 * q + 1], dst[2 * p], dst[2 * p + 1], dst[2 * q], dst[2 * q + 1]);
+      if (!M) continue;
+      // no more than a few per cent of scale and a few degrees of turn from where it started
+      const ds = scaleOf(M) / scaleOf(T), dd = Math.abs(((degOf(M) - degOf(T) + 540) % 360) - 180);
+      if (Math.abs(Math.log(ds)) > 0.05 || dd > 3) continue;
+      const inl: number[] = [];
+      for (let k = 0; k < n; k++) {
+        const e = apply(M, [src[2 * k], src[2 * k + 1]]);
+        if (Math.hypot(e[0] - dst[2 * k], e[1] - dst[2 * k + 1]) <= tol) inl.push(k);
+      }
+      if (inl.length > best.length) best = inl;
+    }
+  if (best.length < 3) return T;
+  const P = pts(Float64Array.from(best.map((k) => src[2 * k])), Float64Array.from(best.map((k) => src[2 * k + 1])), new Int32Array(best.length));
+  const Q = pts(Float64Array.from(best.map((k) => dst[2 * k])), Float64Array.from(best.map((k) => dst[2 * k + 1])), new Int32Array(best.length));
+  const ids = Int32Array.from(best.keys());
+  return fitPairs(P, Q, { ia: ids, ib: ids, d: new Float64Array(best.length), n: best.length }) ?? T;
+}
+
 export interface Score {
   /** line ends of A that fall within tol of a line end of B (unambiguously) */
   n: number;
@@ -509,6 +633,16 @@ function peaks(v: Float64Array, circular: boolean, max: number, rel: number, min
   return kept;
 }
 
+/** The direction (degrees, 0..90) most of a sheet's line length runs along, or at right angles to. */
+export function mainDirection(L: Linework, ok: boolean[]): number {
+  const bins = 900;
+  const h = dirHist(L, ok, 2 * bins);
+  const f = new Float64Array(bins);
+  for (let i = 0; i < 2 * bins; i++) f[i % bins] += h[i];
+  const p = peaks(blur(f, 2, true), true, 1, 0, 1)[0];
+  return p ? (p.at / bins) * 90 : 0;
+}
+
 /** Turns (degrees, A to B) that bring the line directions of A onto those of B, most likely first. */
 export function turnCandidates(A: Linework, B: Linework, filter: Filter, max = 3): number[] {
   const bins = 1800; // 0.1 degree
@@ -522,7 +656,8 @@ export function turnCandidates(A: Linework, B: Linework, filter: Filter, max = 3
   }
   const out: number[] = [];
   // the histograms fold directions over 180 degrees: a turn and the turn half way round look alike
-  for (const p of peaks(cor, true, max, 0.5, 20)) out.push((p.at / bins) * 180, (p.at / bins) * 180 + 180);
+  for (const p of peaks(cor, true, max, 0.7, 20)) out.push((p.at / bins) * 180, (p.at / bins) * 180 + 180);
+  (globalThis as { FSV_ALIGN_DEBUG?: (s: string, a: null, b: null) => void }).FSV_ALIGN_DEBUG?.(`turns ${peaks(cor, true, 6, 0.3, 20).map((p) => ((p.at / bins) * 180).toFixed(2) + ':' + p.v.toExponential(2)).join(' ')}`, null, null);
   return out.map((d) => ((d % 360) + 360) % 360);
 }
 
@@ -585,12 +720,15 @@ interface Turned {
   len: [Float64Array, Float64Array];
   lo: [number, number];
   hi: [number, number];
+  /** share of the line length that runs along the axes once turned (a wrong turn leaves little) */
+  frac: number;
 }
 
 function turned(L: Linework, ok: boolean[], deg: number, minLen: number): Turned {
   const c = Math.cos(deg * DEG), s = Math.sin(deg * DEG);
   const m = L.segs.length / 4;
   const pos: number[][] = [[], []], len: number[][] = [[], []];
+  let all = 0, used = 0;
   for (let i = 0; i < m; i++) {
     if (!ok[L.colorIdx[i]]) continue;
     const sx1 = L.segs[i * 4], sy1 = L.segs[i * 4 + 1], sx2 = L.segs[i * 4 + 2], sy2 = L.segs[i * 4 + 3];
@@ -598,6 +736,8 @@ function turned(L: Linework, ok: boolean[], deg: number, minLen: number): Turned
     const dy = s * (sx2 - sx1) + c * (sy2 - sy1);
     const l = Math.hypot(dx, dy);
     if (l < minLen) continue;
+    all += l;
+    if (Math.abs(dx) <= 0.03 * l || Math.abs(dy) <= 0.03 * l) used += l;
     const mx = (sx1 + sx2) / 2, my = (sy1 + sy2) / 2;
     if (Math.abs(dx) <= 0.03 * l) {
       pos[0].push(c * mx - s * my);
@@ -614,7 +754,7 @@ function turned(L: Linework, ok: boolean[], deg: number, minLen: number): Turned
       lo[a] = Math.min(lo[a], P[a][i]);
       hi[a] = Math.max(hi[a], P[a][i]);
     }
-  return { pos: P, len: [Float64Array.from(len[0]), Float64Array.from(len[1])], lo, hi };
+  return { pos: P, len: [Float64Array.from(len[0]), Float64Array.from(len[1])], lo, hi, frac: all ? used / all : 0 };
 }
 
 /** Profile along one axis of lines at k * pos, binned at h from o0 (blurred a little). */
@@ -719,7 +859,7 @@ const pow2 = (v: number) => Math.pow(2, Math.ceil(Math.log2(Math.max(2, v))));
 type Box = [number, number, number, number];
 
 /** Offset at which A (turned, then scaled by k) lies on B: from the profiles of their straight lines. */
-function offsetFor(tA: Turned, tB: Turned, deg: number, k: number, h: number, specs: Map<string, { re: Float64Array; im: Float64Array; e: number }>): { T: Mat; v: number } {
+function offsetFor(tA: Turned, tB: Turned, deg: number, k: number, h: number, specs: Map<string, { re: Float64Array; im: Float64Array; e: number }>, thetaB: number): { T: Mat; v: number } {
   const t = [0, 0];
   let v = 1;
   for (const axis of [0, 1] as const) {
@@ -736,8 +876,10 @@ function offsetFor(tA: Turned, tB: Turned, deg: number, k: number, h: number, sp
     t[axis] = b0 - a0 + m.k * h;
     v *= Math.max(0, m.v);
   }
+  // the profiles were taken in B's own frame (B turned by -thetaB so that its lines run along the axes)
   const c = Math.cos(deg * DEG) * k, s = Math.sin(deg * DEG) * k;
-  return { T: [c, s, -s, c, t[0], t[1]], v };
+  const cb = Math.cos(thetaB * DEG), sb = Math.sin(thetaB * DEG);
+  return { T: [c, s, -s, c, cb * t[0] - sb * t[1], sb * t[0] + cb * t[1]], v: v * tA.frac };
 }
 
 function lineBox(L: Linework, ok: boolean[]): Box {
@@ -779,23 +921,26 @@ export function fromGeometry(A: Linework, B: Linework, o: GeoOpts): Cand[] {
     if (k > 0 && k * sizeA < 5 * sizeB && k * sizeA > sizeB / 8 && !ks.some((q) => Math.abs(Math.log(q / k)) < 0.004)) ks.push(k);
   const hC = Math.max(2, sizeB / 1000);
   const hF = Math.max(1, sizeB / 3000);
-  const tB = turned(B, okB, 0, 2 * hF);
+  // B's own main direction: its lines are profiled along it (a sheet lying askew has no vertical lines)
+  const thetaB = mainDirection(B, okB);
+  const tB = turned(B, okB, -thetaB, 2 * hF);
   const specs = new Map<string, { re: Float64Array; im: Float64Array; e: number }>();
   const found: { T: Mat; v: number; k: number }[] = [];
   for (const deg of turns) {
-    const tA = turned(A, okA, deg, (2 * hF) / Math.max(...ks, 1));
+    const tA = turned(A, okA, deg - thetaB, (2 * hF) / Math.max(...ks, 1));
+    (globalThis as { FSV_ALIGN_DEBUG?: (s: string, a: null, b: null) => void }).FSV_ALIGN_DEBUG?.(`turn ${deg.toFixed(2)} frac ${tA.frac.toFixed(3)} x ${tA.pos[0].length} y ${tA.pos[1].length} ks ${ks.map((k) => k.toFixed(4)).join(' ')}`, null, null);
     for (const k of ks) {
-      // coarse, with the scale nudged within +-1 %, then finer
-      let best = offsetFor(tA, tB, deg, k, hC, specs);
+      // coarse, with the scale nudged within +-3 % (the line lengths read it only roughly), then finer
+      let best = offsetFor(tA, tB, deg, k, hC, specs, thetaB);
       let bk = k;
-      for (const f of [-0.01, -0.005, 0.005, 0.01]) {
-        const r = offsetFor(tA, tB, deg, k * (1 + f), hC, specs);
+      for (const f of [-0.03, -0.025, -0.02, -0.015, -0.01, -0.005, 0.005, 0.01, 0.015, 0.02, 0.025, 0.03]) {
+        const r = offsetFor(tA, tB, deg, k * (1 + f), hC, specs, thetaB);
         if (r.v > best.v) [best, bk] = [r, k * (1 + f)];
       }
-      let fine = offsetFor(tA, tB, deg, bk, hF, specs);
+      let fine = offsetFor(tA, tB, deg, bk, hF, specs, thetaB);
       let fk = bk;
       for (const f of [-0.0025, 0.0025]) {
-        const r = offsetFor(tA, tB, deg, bk * (1 + f), hF, specs);
+        const r = offsetFor(tA, tB, deg, bk * (1 + f), hF, specs, thetaB);
         if (r.v > fine.v) [fine, fk] = [r, bk * (1 + f)];
       }
       found.push({ T: fine.T, v: fine.v, k: fk });
@@ -906,13 +1051,30 @@ function solveDirected(A: SimSheet, B: SimSheet, o: SimOpts, filter: Filter, cac
   const SA = sample(colour ? remap(PA, A.colors, B.colors) : PA, o.maxPts ?? 24000);
   const diagB = Math.hypot(PB.maxX - PB.minX, PB.maxY - PB.minY);
   const box = boxOf(SA);
+  const SI = sample(SA, 8000);
+  const quick = sample(SA, 3000);
 
   const results: (Fit & { via: Cand['via']; sc: Score })[] = [];
   const tryCands = (cands: Cand[]) => {
     for (const cd of cands) {
       if (results.some((r) => gap(r.T, cd.T, box) < 0.25 * cd.tol)) continue;
-      const f = icp(cd.T, SA, PB, { tol0: cd.tol, colour, minPairs: 20 });
+      // a candidate that may be tens of px off is first put right by a vote over shifts
+      let start = cd.T;
+      // (labels may be those of the paper's title block, which sits where the paper is, not the building)
+      if (cd.tol > 6 || cd.via === 'labels') {
+        start = patchRefine(start, SA, PB, Math.min(250, Math.max(150, 4 * cd.tol)), colour);
+        start = patchRefine(start, SA, PB, 40, colour);
+      }
       const dbg = (globalThis as { FSV_ALIGN_DEBUG?: (s: string, T0: Mat, T: Mat | null) => void }).FSV_ALIGN_DEBUG;
+      // a quick look on a few line ends first: most wrong candidates end here
+      const q = score(start, quick, PB, colour, 3);
+      if (q.n < 12 || q.n < 2 * q.decoy) {
+        dbg?.(`${cd.via} support ${cd.support.toFixed(4)} tol ${cd.tol.toFixed(1)}: dropped at a first look (${q.n} vs ${q.decoy} nudged)`, cd.T, start);
+        continue;
+      }
+      const f0 = icp(start, SI, PB, { tol0: cd.tol > 6 || cd.via === 'labels' ? 8 : cd.tol, colour, minPairs: 20 });
+      // the last steps on all the line ends in use
+      const f = f0 && (icp(f0.T, SA, PB, { tol0: 1.2, colour, minPairs: 20 }) ?? f0);
       if (!f) {
         dbg?.(`${cd.via} support ${cd.support.toFixed(4)} tol ${cd.tol.toFixed(1)}: refinement lost it`, cd.T, null);
         continue;

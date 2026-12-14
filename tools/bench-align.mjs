@@ -167,9 +167,11 @@ for (const cs of cases) {
   const box = boxOf(A.segs);
   if (args.includes('--debug'))
     globalThis.FSV_ALIGN_DEBUG = (s, T0, T) => {
+      if (!T0) return console.log('    ' + s);
       // the search may run the other way round (B onto A): measure against whichever truth fits
       const e = (X) => Math.min(err(X, truth, box), err(invert(X), truth, box));
-      console.log(`    ${s} | start err ${e(T0).toFixed(1)}${T ? ` -> ${e(T).toFixed(2)}` : ''}`);
+      const kd = (X) => `k ${Math.hypot(X[0], X[1]).toFixed(5)} ${((Math.atan2(X[1], X[0]) * 180) / Math.PI).toFixed(3)}deg t ${X[4].toFixed(1)},${X[5].toFixed(1)}`;
+      console.log(`    ${s} | start err ${e(T0).toFixed(1)}${T ? ` -> ${e(T).toFixed(2)}` : ''} | start ${kd(T0)} truth ${kd(truth)} inv ${kd(invert(truth))}`);
     };
   const row = { cat: cs.cat, id: cs.id, target: cs.target, tag: cs.tag ?? '', note };
   for (const which of before ? ['before', 'after'] : ['after']) {
