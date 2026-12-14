@@ -22,6 +22,7 @@ import zlib from 'node:zlib';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const project = path.join(root, 'public', 'project');
+const mine = path.join(root, 'public', 'mine'); // a private project on this computer only (git-ignored)
 const args = process.argv.slice(2);
 const arg = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const port = Number(arg('--port')) || 4173;
@@ -92,13 +93,13 @@ const server = http.createServer((req, res) => {
   if (rel.endsWith('/')) rel += 'index.html';
   // the project folder is also the tutorial's sample (/sample/*); with --no-project it is only that, and the
   // viewer starts empty, as it does for someone who brings their own drawings
-  const prefix = rel.startsWith('/project/') ? '/project' : rel.startsWith('/sample/') ? '/sample' : '';
+  const prefix = rel.startsWith('/project/') ? '/project' : rel.startsWith('/sample/') ? '/sample' : rel.startsWith('/mine/') ? '/mine' : '';
   if (prefix === '/project' && noProject) {
     res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
     return;
   }
   const inProject = prefix !== '';
-  const base = inProject ? project : dist;
+  const base = prefix === '/mine' ? mine : inProject ? project : dist;
   const file = path.join(base, inProject ? rel.slice(prefix.length) : rel);
   if (!file.startsWith(base + path.sep)) {
     res.writeHead(403).end();

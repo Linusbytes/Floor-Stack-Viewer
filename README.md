@@ -327,7 +327,8 @@ give its config an `"out"` folder, for example `mine.config.json` with `"out": "
 build it with `--config` (`node tools/place-layouts.mjs --config mine.config.json`, then
 `build-tiles.mjs`, `build-text.mjs` and `auto-align.mjs` with the same `--config`). `public/mine/` and
 `mine.config.json` are listed in `.gitignore`, so they are never committed or deployed.
-`npm run mine` opens it at `http://localhost:5173/?project=./mine/`.
+`npm run mine` opens it at `http://localhost:5173/?project=./mine/`. Run locally (`npm run dev` or `tools/serve.mjs`), the viewer
+opens that project by default when it exists, with the stacks in its `defaultSets`; the hosted viewer never looks for it.
 ## Hosting on GitHub Pages or any static server
 
 No backend is needed—every feature (WebGL compositing, high-zoom vector PDF sharpening, register

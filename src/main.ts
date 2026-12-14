@@ -66,11 +66,26 @@ interface Local {
   dirty: boolean;
 }
 
+/**
+ * A private project kept on this computer only (public/mine, git-ignored and never deployed; README "A private
+ * project next to the published one") opens by default when the viewer runs locally. The hosted viewer
+ * (appMode) never asks for it. A dev server answers a missing file with index.html, so only JSON counts.
+ */
+async function privateBase(): Promise<string | null> {
+  if (appMode()) return null;
+  try {
+    const r = await fetch('./mine/project.json', { method: 'HEAD', cache: 'no-cache' });
+    return r.ok && (r.headers.get('content-type') ?? '').includes('json') ? './mine/' : null;
+  } catch {
+    return null;
+  }
+}
+
 async function boot(): Promise<void> {
   const q = new URLSearchParams(location.search);
   // ?tutorial: the sample building, under its own project name, with the guided card (src/tutorial/entry.ts)
   const tutorial = inTutorial();
-  const base = tutorial ? ((await sampleBase()) ?? sampleBases()[0]) : (q.get('project') ?? './project/');
+  const base = tutorial ? ((await sampleBase()) ?? sampleBases()[0]) : (q.get('project') ?? (await privateBase()) ?? './project/');
   S.base = base.endsWith('/') ? base : base + '/';
   // ?local=<name>: a stack made only of drawings added in this browser (no project folder is read)
   let localName = tutorial ? null : q.get('local');
