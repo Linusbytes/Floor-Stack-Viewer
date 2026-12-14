@@ -157,6 +157,8 @@ export class GLSheets {
   maxTexture = 4096;
   /** 1 normally; lowered each time the GPU refuses memory, to keep fewer and smaller textures */
   memScale = 1;
+  /** increases whenever every texture is forgotten (lost context): look-ahead done before then is gone */
+  epoch = 0;
 
   private gl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
   private gl2 = false;
@@ -297,6 +299,7 @@ export class GLSheets {
     this.patches.clear();
     this.shelf.clear();
     this.onGpu = 0;
+    this.epoch++;
   }
 
   private tile(sheet: SheetInfo, level: number, c: number, r: number, fetch: boolean, pin = false, ahead = false): Tile | null {

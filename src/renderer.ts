@@ -711,11 +711,22 @@ export class Renderer {
     }
   }
 
+  /** what the last GL preload pass was made for (see preload) */
+  private preloadSig = '';
+
   private preload(): void {
     this.resize();
     if (this.gl?.ok) {
       const vm = this.viewMat();
       const span = depthReach() + 2;
+      // Once per view. preload() runs 120 ms after every frame that ends still; when what it asks for is more
+      // than the tile budget, eviction drops some of it, and each run fetched those again, which brought more
+      // frames, more uploads and more evictions: with three stacks shown the plan never went idle (about 40
+      // frames and 50 tile uploads a second with nothing moving). A pass for the same view does nothing new.
+      const ghosts = S.levels.map((_, i) => (isGhost(i) ? 1 : 0)).join('');
+      const sig = [vm.join(), S.focus, span, ghosts, S.settings.activeSets.join(), wheelStacks() ? wheelPool().join() : '', S.project.sheets.length, this.gl.epoch, this.gl.memScale].join('|');
+      if (sig === this.preloadSig) return;
+      this.preloadSig = sig;
       this.gl.preloadBegin();
       for (let i = 0; i < S.levels.length; i++)
         for (const sheet of sheetsAt(i)) {
