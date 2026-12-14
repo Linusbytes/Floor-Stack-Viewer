@@ -348,16 +348,18 @@ export class GLSheets {
     this.tiles.set(key, t);
     const entry = t;
     this.pending++;
-    // a request that stalls (a dropped connection that is never reported) is ended, so it can be tried again
+    // a body that stops arriving (a dropped connection that is never reported) is ended, so it can be tried again.
+    // Timed from the response, not the request: on a slow link a request can wait in the browser's queue far longer.
     let stalled = false;
-    const watchdog = window.setTimeout(() => {
-      stalled = true;
-      abort.abort();
-    }, TILE_STALL_MS);
+    let watchdog = 0;
     // what is on screen now first; tiles fetched ahead (other levels, base pyramid) behind it
     window.fetch(`${this.baseUrl}${sheet.tiles}/${level}/${c}_${r}.${sheet.format}`, { signal: abort.signal, priority: ahead ? 'low' : 'high' } as RequestInit)
       .then((res) => {
         if (!res.ok) throw Object.assign(new Error(String(res.status)), { status: res.status });
+        watchdog = window.setTimeout(() => {
+          stalled = true;
+          abort.abort();
+        }, TILE_STALL_MS);
         return res.blob();
       })
       .then((blob) => createImageBitmap(blob))
