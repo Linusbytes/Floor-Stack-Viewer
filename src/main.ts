@@ -753,6 +753,19 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
   addEventListener('vite:preloadError', chunkError);
 }
 
+// The service worker (dist/sw.js, written by tools/build-pages.mjs) keeps the app and the last good project files and
+// tiles, so the viewer starts when the network is slow or gone and survives a deploy. Registered once the page has
+// loaded and the browser is idle; most of what it stores is already in the browser's cache by then (the files not
+// yet used, about 200 KB compressed, are downloaded). A build without it (dev server, plain `npm run build`)
+// answers 404 and nothing happens.
+if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  addEventListener('load', () => {
+    const go = () => void navigator.serviceWorker.register('./sw.js').catch(() => {});
+    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    setTimeout(() => (ric ? ric(go, { timeout: 10000 }) : go()), 4000);
+  });
+}
+
 applySavedTheme();
 boot().catch((err) => {
   console.error(err);
