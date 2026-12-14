@@ -739,6 +739,20 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
   document.getElementById('help')!.addEventListener('click', (e) => (e.currentTarget as HTMLElement).classList.remove('show'));
 }
 
+// A part of the app loaded on first use (PDF library, export, tutorial) could not be downloaded: say why, once a
+// minute at most, instead of failing silently. On a static host a deploy replaces the hashed files, so a page left
+// open across a deploy asks for names that no longer exist.
+{
+  let said = 0;
+  const chunkError = () => {
+    if (performance.now() - said < 60000) return;
+    said = performance.now();
+    toast(navigator.onLine ? 'Part of the viewer could not be loaded: a newer version may have been published. Reload the page (F5).' : 'Offline: part of the viewer could not be loaded. It is tried again when the connection is back.');
+  };
+  addEventListener('fsv:chunkerror', chunkError);
+  addEventListener('vite:preloadError', chunkError);
+}
+
 applySavedTheme();
 boot().catch((err) => {
   console.error(err);
