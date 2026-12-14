@@ -5,8 +5,7 @@
   "levels": ["B1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"],
   "sets": [
     { "id": "AC", "name": "ACMV _01 (AC)", "scale": 150 },
-    { "id": "MV", "name": "ACMV _02 (MV)", "scale": 150 },
-    { "id": "RW", "name": "Last Updated: 1011, 14 Dec, Mon", "scale": 150 }
+    { "id": "MV", "name": "ACMV _02 (MV)", "scale": 150 }
   ],
   "defaultSets": ["AC"],
   "sheets": [
@@ -26,25 +25,6 @@
     { "id": "ACMV05_02", "level": "L5", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV05_02.pdf", "page": 1 },
     { "id": "ACMV06_02", "level": "L6", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV06_02.pdf", "page": 1 },
     { "id": "ACMV07_02", "level": "L7", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV07_02.pdf", "page": 1 },
-    { "id": "ACMV08_02", "level": "L8", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV08_02.pdf", "page": 1 },
-
-    { "id": "ACMVB1_RW01", "level": "B1", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMVB1_RW01_B1_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../B1 pilot/issue/deliverables/EWC_P26079_BLK5_ACMVB1_RW01_B1_Layout_AFTER_REMOVAL.pdf", "fitTo": "ACMVB1_01" },
-    { "id": "ACMV01_RW01", "level": "L1", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMV01_RW01_L1_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../L1 pilot/issue/deliverables/EWC_P26079_BLK5_ACMV01_RW01_L1_Layout_AFTER_REMOVAL.pdf", "fitTo": "ACMV01_01" },
-    { "id": "ACMV02_RW01", "level": "L2", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMV02_RW01_L2_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../L2 pilot/issue/deliverables/EWC_P26079_BLK5_ACMV02_RW01_L2_Layout_AFTER_REMOVAL.pdf", "fitTo": "ACMV02_01" },
-    { "id": "ACMV03_RW01", "level": "L3", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMV03_RW01_L3_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../L3 comments 2026-12-13/EWC_P26079_BLK5_ACMV03_RW01_L3_Layout_AFTER_REMOVAL (13 Dec comments applied).pdf", "fitTo": "ACMV03_01" },
-    { "id": "ACMV04_RW01", "level": "L4", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMV04_RW01_L4_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../L4 pilot/issue/deliverables/EWC_P26079_BLK5_ACMV04_RW01_L4_Layout_AFTER_REMOVAL14 Dec.pdf", "fitTo": "ACMV04_01" },
-    { "id": "ACMV05_RW01", "level": "L5", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMV05_RW01_L5_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../L5 pilot/issue/deliverables/EWC_P26079_BLK5_ACMV05_RW01_L5_Layout_AFTER_REMOVAL.pdf", "fitTo": "ACMV05_01" },
-    { "id": "ACMV06_RW01", "level": "L6", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMV06_RW01_L6_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../L6 pilot/issue/deliverables/EWC_P26079_BLK5_ACMV06_RW01_L6_Layout_AFTER_REMOVAL.pdf", "fitTo": "ACMV06_01" },
-    { "id": "ACMV07_RW01", "level": "L7", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMV07_RW01_L7_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../L7 pilot/issue/deliverables/EWC_P26079_BLK5_ACMV07_RW01_L7_Layout_AFTER_REMOVAL.pdf", "fitTo": "ACMV07_01" },
-    { "id": "ACMV08_RW01", "level": "L8", "set": "RW", "pdf": "public/project/pdf/EWC_P26079_BLK5_ACMV08_RW01_L8_Layout_AFTER_REMOVAL.pdf", "page": 1,
-      "from": "../L8 pilot/issue/deliverables/EWC_P26079_BLK5_ACMV08_RW01_L8_Layout_AFTER_REMOVAL.pdf", "fitTo": "ACMV08_01" }
+    { "id": "ACMV08_02", "level": "L8", "set": "MV", "pdf": "../1. ASTAR/EWC_P26079_BLK5_ACMV08_02.pdf", "page": 1 }
   ]
 }

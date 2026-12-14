@@ -1,2 +1,6 @@
 node_modules/
 dist/
+
+# private project (three stacks): kept on this computer only, never published
+public/mine/
+mine.config.json

@@ -26,7 +26,7 @@ const opt = (name) => {
 const configPath = path.resolve(root, opt('--config') ?? 'project.config.json');
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 const configDir = path.dirname(configPath);
-const outFile = path.resolve(root, 'public', 'project', 'alignment.json');
+const outFile = path.resolve(root, config.out ?? 'public/project', 'alignment.json');
 const dpi = config.dpi ?? 200;
 const PX = dpi / 72;
 

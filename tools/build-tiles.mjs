@@ -25,7 +25,7 @@ const opt = (name) => {
 const configPath = path.resolve(root, opt('--config') ?? 'project.config.json');
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 const configDir = path.dirname(configPath);
-const outDir = path.resolve(root, 'public', 'project');
+const outDir = path.resolve(root, config.out ?? 'public/project'); // "out" in the config: another project folder (a private one, say)
 const tilesDir = path.join(outDir, 'tiles');
 const only = opt('--only')?.split(',').map((s) => s.trim());
 const force = flag('--force');

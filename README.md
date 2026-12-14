@@ -321,6 +321,13 @@ removals), three things work on stacks instead of floors (`src/stacks.ts`):
 **Preset stacks.** Where the viewer starts empty, the start screen has *Open the preset stacks*,
 which opens the shipped project as it is (`?project=./sample/`, which can be bookmarked).
 
+**A private project next to the published one.** Only `public/project/` (from `project.config.json`)
+is published: on GitHub Pages it is the tutorial's sample. A second project can stay on this computer:
+give its config an `"out"` folder, for example `mine.config.json` with `"out": "public/mine"`, and
+build it with `--config` (`node tools/place-layouts.mjs --config mine.config.json`, then
+`build-tiles.mjs`, `build-text.mjs` and `auto-align.mjs` with the same `--config`). `public/mine/` and
+`mine.config.json` are listed in `.gitignore`, so they are never committed or deployed.
+`npm run mine` opens it at `http://localhost:5173/?project=./mine/`.
 ## Hosting on GitHub Pages or any static server
 
 No backend is needed—every feature (WebGL compositing, high-zoom vector PDF sharpening, register

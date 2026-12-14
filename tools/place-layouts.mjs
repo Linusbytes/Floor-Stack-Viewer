@@ -18,7 +18,8 @@ import { PDFArray, PDFDocument, PDFName } from 'pdf-lib';
 import { openPdf, readPage } from './lib/vector.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const config = JSON.parse(fs.readFileSync(path.join(root, 'project.config.json'), 'utf8'));
+const cfgArg = process.argv.indexOf('--config');
+const config = JSON.parse(fs.readFileSync(path.resolve(root, cfgArg >= 0 ? process.argv[cfgArg + 1] : 'project.config.json'), 'utf8'));
 const dry = process.argv.includes('--dry');
 const ignore = (config.align?.ignoreColors ?? ['#ffffff']).map((c) => c.toLowerCase()).filter((c) => c !== '#000000');
 

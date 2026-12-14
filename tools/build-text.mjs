@@ -11,7 +11,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const outDir = path.join(root, 'public', 'project');
+const cfgArg = process.argv.indexOf('--config');
+const cfg = JSON.parse(fs.readFileSync(path.resolve(root, cfgArg >= 0 ? process.argv[cfgArg + 1] : 'project.config.json'), 'utf8'));
+const outDir = path.resolve(root, cfg.out ?? 'public/project');
 const textDir = path.join(outDir, 'text');
 const force = process.argv.includes('--force');
 const pdfjsDir = path.join(root, 'node_modules', 'pdfjs-dist');
