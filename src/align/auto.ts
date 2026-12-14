@@ -341,8 +341,9 @@ export async function snapAlign(id: string, radiusPx = 150): Promise<boolean> {
         if (f && confident(f, 8, 1.3)) exact = f;
       }
       // then the line ends, from there or from where the sheet is now: scale and turn free (any angle)
-      const seed: Mat = exact ? relOf(exact) : rel;
-      const r = await call<SimResult | null>({ kind: 'refine', a: sheet.id, b: target.id, T: seed, tol: exact ? 3 : Math.min(radiusPx, 60) });
+      let r = exact ? await call<SimResult | null>({ kind: 'refine', a: sheet.id, b: target.id, T: relOf(exact), tol: 3 }) : null;
+      // the exact offset is not borne out by the line ends (or there is none): from where the sheet lies now
+      if (!r?.confident) r = await call<SimResult | null>({ kind: 'refine', a: sheet.id, b: target.id, T: rel, tol: Math.min(radiusPx, 60) });
       if (r?.confident || exact) {
         pushAlignUndo();
         const before = getAlign(sheet.id);
