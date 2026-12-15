@@ -98,8 +98,10 @@ export function newId(prefix: string, taken: Iterable<{ id: string }> = []): str
 export function parseNotes(text: string | null, units = ''): NotesFile {
   const out: NotesFile = { version: 1, units, bookmarks: [], comments: [] };
   if (!text || !text.trim()) return out;
-  const j = JSON.parse(text);
-  if (!j || typeof j !== 'object') throw new Error('not a notes file');
+  const raw = JSON.parse(text);
+  if (!raw || typeof raw !== 'object') throw new Error('not a notes file');
+  // a markups.json saved by the viewer carries the bookmarks and comments under "notes"
+  const j = raw.notes && typeof raw.notes === 'object' ? raw.notes : raw;
   const ids = new Set<string>();
   const idOf = (raw: unknown, prefix: string): string => {
     let id = str(raw).trim();
@@ -200,14 +202,24 @@ export function exportNotes(): Promise<void> {
   return A.saveFile('notes.json', serializeNotes(N, units()), 'application/json');
 }
 
+/** The bookmarks and comments, for a markups.json that carries them too. */
+export function notesForFile(): { bookmarks: Bookmark[]; comments: Comment[] } {
+  return { bookmarks: N.bookmarks, comments: N.comments };
+}
+
+/** Replaces the bookmarks and comments with those of a file the user opened. */
+export function adoptNotesFile(parsed: NotesFile): void {
+  adopt(parsed, true);
+  saveNotesLocal();
+  notesChanged();
+}
+
 export async function importNotes(file?: File | null): Promise<void> {
   file ??= await A.pickFile('.json');
   if (!file) return;
   try {
     const parsed = parseNotes(await file.text(), units());
-    adopt(parsed, true);
-    saveNotesLocal();
-    notesChanged();
+    adoptNotesFile(parsed);
     toast(`Loaded ${parsed.bookmarks.length} bookmarks and ${parsed.comments.length} comments from ${file.name}`);
   } catch (err: any) {
     toast(`Could not read ${file.name}: ${err.message}`);

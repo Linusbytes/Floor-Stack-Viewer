@@ -2,6 +2,7 @@
 // compatible), XFDF per sheet, flattened copies, and markups.json. The PDF
 // work itself is in pdfio.ts / xfdf.ts (pdf-lib, loaded on first use).
 import * as A from '../actions.ts';
+import { adoptNotesFile, notesForFile, parseNotes } from '../notes.ts';
 import { reportChunkError, sheetPdfUrl } from '../pdfdocs.ts';
 import { S, alignMat, sheetById, toast } from '../state.ts';
 import type { SheetInfo } from '../types.ts';
@@ -55,7 +56,13 @@ async function saveMany(files: { name: string; data: BlobPart; mime: string }[])
 }
 
 export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Promise<void> {
-  if (kind === 'json') return A.saveFile('markups.json', markupFileText(), 'application/json');
+  if (kind === 'json') {
+    // the pinned comments and bookmarks (notes) go in the same file, so one Save keeps everything drawn
+    const file = JSON.parse(markupFileText());
+    const notes = notesForFile();
+    if (notes.bookmarks.length || notes.comments.length) file.notes = notes;
+    return A.saveFile('markups.json', JSON.stringify(file, null, 1) + '\n', 'application/json');
+  }
   const bySheet = new Map<string, Markup[]>();
   for (const m of MK.list) {
     if (!m.sheet || (kind === 'flat' && m.hidden)) continue;
@@ -289,8 +296,23 @@ export async function importMarkups(files?: File[]): Promise<void> {
   for (const file of files) {
     try {
       if (/\.json$/i.test(file.name)) {
-        const n = openMarkupFile(await file.text());
-        toast(`Loaded ${n} markups from ${file.name}`);
+        const text = await file.text();
+        const j = JSON.parse(text);
+        const hasMarkups = Array.isArray(j?.markups) && j.markups.length > 0;
+        const notes = parseNotes(text, `px at ${S.project.dpi} dpi`);
+        const hasNotes = notes.bookmarks.length + notes.comments.length > 0;
+        // an empty list of markups does not wipe the markups already here
+        if (!hasMarkups && !hasNotes) {
+          toast(`${file.name} has no markups or comments: nothing changed`);
+          continue;
+        }
+        const said: string[] = [];
+        if (hasMarkups) said.push(`${openMarkupFile(text)} markups`);
+        if (hasNotes) {
+          adoptNotesFile(notes);
+          said.push(`${notes.comments.length} comments` + (notes.bookmarks.length ? ` and ${notes.bookmarks.length} bookmarks` : ''));
+        }
+        toast(`Loaded ${said.join(' and ')} from ${file.name}`);
         continue;
       }
       const [pdfio, xfdf] = await lib();

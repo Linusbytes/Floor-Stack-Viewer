@@ -32,3 +32,18 @@ test('notes parse and serialize preserves bookmarks with asymmetric/picked ghost
   const reparsed = parseNotes(serializeNotes(parsed, 'px at 200 dpi'), 'px at 200 dpi');
   assert.deepEqual(reparsed, parsed);
 });
+
+test('a markups.json carrying notes gives back its comments; one without gives none', () => {
+  const withNotes = JSON.stringify({
+    version: 1,
+    project: 'P',
+    markups: [],
+    calibration: {},
+    notes: { bookmarks: [], comments: [{ id: 'c-9', level: 'L6', x: 10, y: 20, text: 'red pipe', created: '' }] },
+  });
+  const n = parseNotes(withNotes, 'px at 200 dpi');
+  assert.equal(n.comments.length, 1);
+  assert.equal(n.comments[0].text, 'red pipe');
+  const without = JSON.stringify({ version: 1, project: 'P', markups: [], calibration: {} });
+  assert.equal(parseNotes(without, 'px at 200 dpi').comments.length, 0);
+});
