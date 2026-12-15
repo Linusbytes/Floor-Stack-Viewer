@@ -4,10 +4,13 @@
 import { pdfDoc, pdfjs, sheetPdfUrl } from '../pdfdocs.ts';
 import type { SheetInfo } from '../types.ts';
 import type { Linework } from './match.ts';
+import type { Labels } from './similar.ts';
 
 export interface SheetLinework extends Linework {
   /** text strings on the page (scale and level detection) */
   texts: string[];
+  /** the same strings with where each starts, sheet px (the similarity search pairs labels two sheets share) */
+  labels: Labels;
 }
 
 const cache = new Map<string, Promise<SheetLinework>>();
@@ -64,7 +67,7 @@ export function forgetLinework(sheetId: string): void {
 
 async function read(base: string, dpi: number, sheet: SheetInfo): Promise<SheetLinework> {
   const unit = dpi / 72;
-  if (!sheet.pdf || sheet.local === 'image') return { segs: new Float64Array(0), colorIdx: new Uint16Array(0), colors: [], unit, texts: [] };
+  if (!sheet.pdf || sheet.local === 'image') return { segs: new Float64Array(0), colorIdx: new Uint16Array(0), colors: [], unit, texts: [], labels: { strs: [], xy: new Float64Array(0) } };
   const L = await pdfjs();
   const doc = await pdfDoc(sheetPdfUrl(base, sheet)); // shared with the sharp pass: no second download or parse
   const page = await doc.getPage(sheet.page ?? 1);
@@ -163,6 +166,16 @@ async function read(base: string, dpi: number, sheet: SheetInfo): Promise<SheetL
   }
   // no page.cleanup(): the document is shared, and cleanup would drop the sharp pass's cached drawing
   const texts = (tc.items as any[]).map((it) => (typeof it.str === 'string' ? it.str.trim() : '')).filter(Boolean);
+  const strs: string[] = [];
+  const xy: number[] = [];
+  const vt = vp.transform;
+  for (const it of tc.items as any[]) {
+    const s = typeof it.str === 'string' ? it.str.trim() : '';
+    if (!s || !it.transform) continue;
+    const x = Number(it.transform[4]), y = Number(it.transform[5]);
+    strs.push(s);
+    xy.push(vt[0] * x + vt[2] * y + vt[4], vt[1] * x + vt[3] * y + vt[5]);
+  }
   const ci = colors.length > 65535 ? new Uint32Array(idx) : new Uint16Array(idx);
-  return { segs: new Float64Array(out), colorIdx: ci, colors, unit, texts };
+  return { segs: new Float64Array(out), colorIdx: ci, colors, unit, texts, labels: { strs, xy: new Float64Array(xy) } };
 }
