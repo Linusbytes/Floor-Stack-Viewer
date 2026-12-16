@@ -1,6 +1,7 @@
 // Side panels, hover tooltip and pointer handling for bookmarks and comments (model: notes.ts).
 import { canvasBox } from './canvasBox.ts';
 import { windowLabel } from './depth.ts';
+import { pinsToStickyNotes } from './markup/pins.ts';
 import * as Notes from './notes.ts';
 import { N, type Bookmark, type Comment } from './notes.ts';
 import { S, emit, levelColour, saveSettings } from './state.ts';
@@ -174,6 +175,10 @@ function commentsBody(): Node[] {
       btn('Export notes.json', () => void Notes.exportNotes(), { title: 'Bookmarks and comments. Put the file in the project folder (public/project/notes.json) to share them.' }),
       btn('Import…', () => void Notes.importNotes(), { title: 'Load a notes.json (replaces the bookmarks and comments shown)' }),
       btn('Revert', () => void Notes.revertNotes(), { title: 'Reload notes.json from the project folder' })),
+    order.length
+      ? h('div', { class: 'buttons' },
+        btn('Turn into sticky notes', () => void pinsToStickyNotes(), { title: 'Adds a sticky-note markup at every pin, with its text: they can then be moved, styled and replied to like any markup. The pins stay. PDF exports include the pins either way.' }))
+      : null,
   ];
   return kids.filter((k): k is Node => !!k);
 }

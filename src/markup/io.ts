@@ -8,6 +8,7 @@ import { S, alignMat, sheetById, toast } from '../state.ts';
 import type { SheetInfo } from '../types.ts';
 import { el } from './commentsUi.ts';
 import type { Markup } from './model.ts';
+import { pinsForExport } from './pins.ts';
 import { MK, markupFileText, measureLabel, mmPerStackPx, openMarkupFile, pushUndo, touched } from './store.ts';
 
 type PdfIo = typeof import('./pdfio.ts');
@@ -64,12 +65,15 @@ export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Pro
     return A.saveFile('markups.json', JSON.stringify(file, null, 1) + '\n', 'application/json');
   }
   const bySheet = new Map<string, Markup[]>();
-  for (const m of MK.list) {
+  // pinned comments go with the markups (sticky notes; callouts in a flattened copy), so one export carries every edit
+  const pins = pinsForExport(kind === 'flat');
+  const fromPins = new Set(pins.map((m) => m.id));
+  for (const m of [...MK.list, ...pins]) {
     if (!m.sheet || (kind === 'flat' && m.hidden)) continue;
     if (!bySheet.has(m.sheet)) bySheet.set(m.sheet, []);
     bySheet.get(m.sheet)!.push(m);
   }
-  if (!bySheet.size) return toast('No markups to export');
+  if (!bySheet.size) return toast('No markups or comments to export');
   void lib().catch(() => {}); // the PDF writer loads while the sheets are being chosen
   // which sheets: the user picks (the floor in view is ticked); the rest are left out of this export
   const chosen = await chooseExportSheets(kind, bySheet);
@@ -105,7 +109,7 @@ export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Pro
     await saveMany(files);
     if (kind !== 'flat') {
       // remember where each markup went, so a later import can tell a deletion from "never exported"
-      for (const [id, ms] of bySheet) for (const m of ms) m.exported = [...new Set([...(m.exported ?? []), id])];
+      for (const [id, ms] of bySheet) for (const m of ms) if (!fromPins.has(m.id)) m.exported = [...new Set([...(m.exported ?? []), id])];
       MK.dirty = true;
       touched();
     }
@@ -130,8 +134,9 @@ function chooseExportSheets(kind: 'pdf' | 'xfdf' | 'flat', bySheet: Map<string, 
     const n = bySheet.get(s.id)!.length;
     const input = el('input', { type: 'checkbox', checked: anyHere ? here.includes(s.id) : false, value: s.id });
     // the file's own name in full (it wraps when the window is narrower; the window can be widened), and in the tooltip
-    return el('label', { class: 'check', title: `${s.source}\n${s.level} · ${s.id} · ${n} markup${n > 1 ? 's' : ''}` }, input,
-      el('span', { class: 'fname' }, `${s.level} · ${s.source}`), el('span', { class: 'dim' }, `${n} markup${n > 1 ? 's' : ''}`));
+    const what = `${n} markup${n > 1 ? 's' : ''} or comment${n > 1 ? 's' : ''}`;
+    return el('label', { class: 'check', title: `${s.source}\n${s.level} · ${s.id} · ${what}` }, input,
+      el('span', { class: 'fname' }, `${s.level} · ${s.source}`), el('span', { class: 'dim' }, `${n} item${n > 1 ? 's' : ''}`));
   });
   const inputs = checks.map((c) => c.querySelector('input')!);
   let go: HTMLButtonElement | null = null;

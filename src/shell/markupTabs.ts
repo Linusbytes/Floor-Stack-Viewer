@@ -7,6 +7,7 @@ import { toggleLens } from '../lens.ts';
 import { alignTo, distribute, flip, reorder, rotate, sameSize, setBox, unionBox, type Edge } from '../markup/arrange.ts';
 import { fillAlphaOf } from '../markup/appearance.ts';
 import { exportMarkups, importMarkups } from '../markup/io.ts';
+import { pinsToStickyNotes } from '../markup/pins.ts';
 import { BORDER_STYLES, FILLABLE_TYPES, LINE_ENDS, TEXT_TYPES, TOOL_NAMES, bbox, type LineEnd, type Markup, type MarkupStyle, type MarkupType } from '../markup/model.ts';
 import { gotoMarkup } from '../markup/nav.ts';
 import {
@@ -424,10 +425,12 @@ export function registerMarkupTabs(a: MarkupTabActions): void {
             small('file-up', 'Export', null, { fam: 'manage', menu: () => [
               { label: 'Annotated PDF – choose sheets…', run: () => void exportMarkups('pdf') },
               { label: 'XFDF – choose sheets…', run: () => void exportMarkups('xfdf') },
+              { label: 'Flattened PDF – choose sheets…', run: () => void exportMarkups('flat') },
               null,
               { label: 'Save markups.json', run: () => void exportMarkups('json') },
+              { label: 'Turn pinned comments into sticky notes', run: () => void pinsToStickyNotes() },
             ] }),
-            small('files', 'Flatten', () => void exportMarkups('flat'), { fam: 'manage', tip: 'Flattened PDF copy for issue (the source PDF is never changed)' })),
+            small('files', 'Flatten', () => void exportMarkups('flat'), { fam: 'manage', tip: 'Flattened PDF copy for issue, every markup and pinned comment drawn in (the source PDF is never changed)' })),
           col(m.show, m.scope)),
       ];
     },
