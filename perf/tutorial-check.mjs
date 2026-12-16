@@ -62,10 +62,13 @@ async function session(url, extra) {
   await b.send('Network.enable');
   b.on('Network.requestWillBeSent', (p) => reqs.push(p.request.url));
   const missing = [];
-  b.on('Network.responseReceived', (p) => { if (p.response.status >= 400) missing.push(` `); });
+  b.on('Network.responseReceived', (p) => { if (p.response.status >= 400) missing.push(`${p.response.status} ${new URL(p.response.url).pathname}`); });
   try {
     await b.send('Page.navigate', { url });
-    const started = await b.js(`(async () => { const t0 = performance.now(); while (!window.fsv && !document.body.dataset.start && performance.now() - t0 < 30000) await new Promise((r) => setTimeout(r, 50)); return window.fsv ? 'app' : document.body.dataset.start ? 'start' : 'none'; })()`);
+    const started = await b.js(`(async () => { const t0 = performance.now(); while (!window.fsv && !document.body?.dataset.start && performance.now() - t0 < 30000) await new Promise((r) => setTimeout(r, 50)); return window.fsv ? 'app' : document.body?.dataset.start ? 'start' : 'none'; })()`);
+    if (started === 'none' || (started !== 'app' && url !== emptyBase)) {
+      throw new Error(`Unexpected startup state "${started}" at ${url}. Check the build mode and project files. ${[...missing, ...b.errors].join(' | ')}`);
+    }
     let m = null;
     if (started === 'app') {
       await waitApp(b.js);

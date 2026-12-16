@@ -3,8 +3,17 @@ import { test } from 'node:test';
 import { IDENTITY, adjustAbout, apply, fitSimilarity, invert, matOf, mul, residualsOf } from '../src/affine.ts';
 import { formatCsv, parseCsv, sniffDelimiter } from '../src/csv.ts';
 import { Register, parseDirection, parseInclude } from '../src/register.ts';
+import { S, rebuildRisers } from '../src/state.ts';
 import { baseLevel, levelFor, tilesInRect } from '../src/tiles.ts';
 import { readXlsx, writeXlsx } from '../src/xlsx.ts';
+
+test('invalid coordinates cannot silently fill a stack gap', () => {
+  S.levels = ['L1', 'L2', 'L3'];
+  S.register = Register.fromCsv('level;x;y;stack\nL1;12.5;4;A\nL2;1,50;4;A\nL2;9mm;2;A\nL3;1;3;A');
+  rebuildRisers();
+  assert.equal(S.badRows, 2);
+  assert.deepEqual(S.stacks.get('A')?.breaks, [1]);
+});
 
 test('affine similarity fit and inversion round-trip', () => {
   const trueA = { scale: 1.25, rotation: -12, tx: 140.5, ty: -82.25 };

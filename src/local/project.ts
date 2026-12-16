@@ -5,10 +5,10 @@ import { forgetLinework } from '../align/vector.ts';
 import { forgetSnap } from '../markup/snap.ts';
 import { forgetMinimapPreview } from '../minimap.ts';
 import { resetSearchIndex } from '../search/searchUi.ts';
-import { S, defaultTint, emit, onAlignSaved, rebuildRisers, saveAlignmentLocal, saveSettings } from '../state.ts';
+import { S, defaultTint, emit, onAlignSaved, rebuildRisers, saveAlignmentLocal, saveSettings, toast } from '../state.ts';
 import type { Project, SheetAlign, SheetInfo, SheetSet } from '../types.ts';
 import { forgetView3dPreview } from '../view3d.ts';
-import { idb, persist } from './db.ts';
+import { drawingTransaction, idb, persist } from './db.ts';
 import { insertAt } from './guess.ts';
 import { dropLocal, registerLocal, setLocalProject } from './localsheets.ts';
 
@@ -86,7 +86,7 @@ function place(project: Project, rec: LocalRecord, blob: Blob): SheetInfo {
     if (!project.sheets[at].local) replaced.set(sheet.id, project.sheets[at]);
     project.sheets.splice(at, 1);
   }
-  registerLocal(sheet, blob, rec.kind);
+  registerLocal(sheet, blob, rec.kind, rec.fileKey);
   project.sheets.push(sheet);
   records.set(sheet.id, rec);
   return sheet;
@@ -127,12 +127,25 @@ export function restoreLocalAlign(): void {
   onAlignSaved(() => {
     clearTimeout(timer);
     timer = window.setTimeout(() => {
+      const changed = new Map<string, LocalRecord>();
       for (const rec of records.values()) {
         const al = S.alignment.sheets[rec.sheet.id];
         if (JSON.stringify(al ?? null) === JSON.stringify(rec.align ?? null)) continue;
-        rec.align = al ? (JSON.parse(JSON.stringify(al)) as SheetAlign) : undefined;
-        void idb.put('sheets', keyOf(rec.project, rec.sheet.id), stored(rec)).catch(() => {});
+        changed.set(rec.sheet.id, { ...rec, align: al ? structuredClone(al) : undefined });
       }
+      if (!changed.size) return;
+      void drawingTransaction((all, sheets) => {
+        for (const r of all) {
+          const next = changed.get(r.sheet.id);
+          if (!next || r.project !== next.project || r.fileKey !== next.fileKey) continue;
+          sheets.put({ ...r, align: next.align }, keyOf(r.project, r.sheet.id));
+        }
+      }).then(() => {
+        for (const [id, next] of changed) {
+          const rec = records.get(id);
+          if (rec?.fileKey === next.fileKey) rec.align = next.align;
+        }
+      }).catch(() => toast('Could not save sheet alignment. Export alignment.json before closing.'));
     }, 400);
   });
 }
@@ -178,35 +191,21 @@ function forgetPictures(id: string): void {
  * Adds drawings to the open project (a sheet whose id already exists is replaced by the new file and keeps
  * its alignment, markups and register entries). Returns the sheets as they are now in the project.
  */
-export function addLocalSheets(list: NewSheet[]): SheetInfo[] {
+export async function addLocalSheets(list: NewSheet[]): Promise<SheetInfo[]> {
   const project = S.project;
   const out: SheetInfo[] = [];
-  persist();
+  const saved = await storeDrawings(project.name, list, false);
   withLevelNames(() => {
-    for (const n of list) {
+    for (const [i, n] of list.entries()) {
       const id = n.sheet.id;
       const had = project.sheets.find((s) => s.id === id);
       if (had) {
         forgetPictures(id);
-        if (had.local) dropLocal(id);
+        if (had.local) dropLocal(id, false);
       }
-      const rec: LocalRecord = {
-        project: project.name,
-        sheet: { ...n.sheet },
-        fileKey: n.fileKey,
-        kind: n.kind,
-        replaces: replaced.has(id) || (!!had && !had.local) || undefined,
-        set: n.set,
-        align: S.alignment.sheets[id],
-        added: Date.now(),
-      };
-      const sheet = place(project, rec, n.blob);
+      const sheet = place(project, saved[i], n.blob);
       if (!S.settings.activeSets.includes(sheet.set)) S.settings.activeSets = project.sets.map((s) => s.id).filter((s) => s === sheet.set || S.settings.activeSets.includes(s));
       out.push(sheet);
-      void idb
-        .put('files', n.fileKey, { name: n.fileName, blob: n.blob })
-        .then(() => idb.put('sheets', keyOf(project.name, id), stored(rec)))
-        .catch((err) => console.warn('could not keep the drawing in this browser:', err));
     }
   });
   resetSearchIndex();
@@ -217,31 +216,75 @@ export function addLocalSheets(list: NewSheet[]): SheetInfo[] {
 
 /** Stores drawings for another stack (opened afterwards with ?local=name) without touching the open project. */
 export async function storeForProject(name: string, list: NewSheet[]): Promise<void> {
-  persist();
-  let t = Date.now();
-  for (const n of list) {
-    const rec: LocalRecord = { project: name, sheet: { ...n.sheet }, fileKey: n.fileKey, kind: n.kind, set: n.set, added: t++ };
-    if (n.comments) {
-      // read as markups when the stack opens (the markups of that stack are not loaded here)
-      rec.comments = `${n.fileKey}|comments`;
-      await idb.put('files', rec.comments, { name: n.fileName, blob: n.comments });
-    }
-    await idb.put('files', n.fileKey, { name: n.fileName, blob: n.blob });
-    await idb.put('sheets', keyOf(name, n.sheet.id), stored(rec));
-  }
+  if (S.project.sheets.length && name === S.project.name) throw new Error('This project name is already in use. Pick another name.');
+  await storeDrawings(name, list, true);
 }
 
-/** The comments of an added drawing have been read (or cannot be): the note on its record goes. */
-export function clearPendingComments(id: string): void {
-  const rec = records.get(id);
-  if (!rec?.comments) return;
+function removeUnused(files: IDBObjectStore, removed: LocalRecord[], kept: LocalRecord[]): void {
+  const keys = (rows: LocalRecord[]) => new Set(rows.flatMap((r) => r.comments ? [r.fileKey, r.comments] : [r.fileKey]));
+  const used = keys(kept);
+  for (const key of keys(removed)) if (!used.has(key)) files.delete(key);
+}
+
+function invalidate(tiles: IDBObjectStore, r: LocalRecord): void {
+  const prefix = keyOf(r.project, r.sheet.id) + '/';
+  tiles.delete(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+}
+
+async function storeDrawings(name: string, list: NewSheet[], fresh: boolean): Promise<LocalRecord[]> {
+  persist();
+  const ids = new Set(list.map((n) => n.sheet.id));
+  if (ids.size !== list.length) throw new Error('Multiple drawings would replace the same sheet. Choose one revision.');
+  const now = Date.now();
+  const rows = list.map((n, i): LocalRecord => {
+    const had = fresh ? undefined : S.project.sheets.find((s) => s.id === n.sheet.id);
+    return {
+      project: name, sheet: { ...n.sheet }, fileKey: n.fileKey, kind: n.kind, set: n.set, added: now + i,
+      comments: n.comments ? n.fileKey + '|comments' : undefined,
+      replaces: !fresh && (replaced.has(n.sheet.id) || (!!had && !had.local)) || undefined,
+      align: fresh ? undefined : S.alignment.sheets[n.sheet.id],
+    };
+  });
+  await drawingTransaction((all, sheets, files, tiles) => {
+    if (fresh && all.some((r) => r.project === name)) throw new Error('That stack already exists. Choose a different name.');
+    const changing = (r: LocalRecord) => r.project === name && ids.has(r.sheet.id);
+    const old = all.filter(changing);
+    if (!fresh) for (const id of ids) {
+      if (records.get(id)?.fileKey !== old.find((r) => r.sheet.id === id)?.fileKey)
+        throw new Error('A drawing changed in another tab. Reload before adding or replacing it.');
+    }
+    removeUnused(files, old, [...all.filter((r) => !changing(r)), ...rows]);
+    const written = new Set<string>();
+    for (const [i, rec] of rows.entries()) {
+      const n = list[i];
+      for (const [key, blob] of [[rec.fileKey, n.blob], [rec.comments, n.comments]] as const) {
+        if (!key || !blob || written.has(key)) continue;
+        files.put({ name: n.fileName, blob }, key);
+        written.add(key);
+      }
+      invalidate(tiles, rec);
+      sheets.put(stored(rec), keyOf(name, rec.sheet.id));
+    }
+  });
+  return rows;
+}
+
+/** Called only after the imported comments are durable. Shared originals stay until the last page succeeds. */
+export async function clearPendingComments(rec: LocalRecord): Promise<void> {
+  await drawingTransaction((all, sheets, files) => {
+    const current = all.find((r) => r.project === rec.project && r.sheet.id === rec.sheet.id);
+    if (!current || current.fileKey !== rec.fileKey || !current.comments) return;
+    const key = current.comments;
+    delete current.comments;
+    sheets.put(current, keyOf(current.project, current.sheet.id));
+    if (!all.some((r) => r.comments === key)) files.delete(key);
+  });
   delete rec.comments;
-  void idb.put('sheets', keyOf(rec.project, id), stored(rec)).catch(() => {});
 }
 
 /** Removes an uploaded drawing; the project's own sheet it stood in for comes back. */
 export function removeLocalSheet(id: string): void {
-  void removeLocalSheets([id]);
+  void removeLocalSheets([id]).catch(() => alert('Could not remove the drawing. Please retry.'));
 }
 
 /**
@@ -251,13 +294,24 @@ export function removeLocalSheet(id: string): void {
 export async function removeLocalSheets(ids: string[]): Promise<number> {
   const project = S.project;
   const gone: LocalRecord[] = [];
+  const want = new Set(ids.filter((id) => records.has(id)));
+  await drawingTransaction((all, sheets, files, tiles) => {
+    const removing = (r: LocalRecord) => r.project === project.name && want.has(r.sheet.id);
+    const removed = all.filter(removing);
+    for (const r of removed) {
+      if (records.get(r.sheet.id)?.fileKey !== r.fileKey) throw new Error('This sheet changed in another tab. Reload before discarding.');
+      sheets.delete(keyOf(project.name, r.sheet.id));
+      invalidate(tiles, r);
+    }
+    removeUnused(files, removed, all.filter((r) => !removing(r)));
+  });
   withLevelNames(() => {
     for (const id of ids) {
       const rec = records.get(id);
       if (!rec) continue;
       gone.push(rec);
       forgetPictures(id);
-      dropLocal(id);
+      dropLocal(id, false);
       records.delete(id);
       const at = project.sheets.findIndex((s) => s.id === id);
       if (at >= 0) project.sheets.splice(at, 1);
@@ -291,13 +345,5 @@ export async function removeLocalSheets(ids: string[]): Promise<number> {
   resetSearchIndex();
   saveSettings();
   emit('panels', 'rail', 'render', 'status', 'align');
-  try {
-    await Promise.all(gone.map((rec) => idb.del('sheets', keyOf(project.name, rec.sheet.id))));
-    // a file itself goes when no other sheet (any stack) uses it
-    const left = new Set((await idb.all<LocalRecord>('sheets', '')).map((r) => r.fileKey));
-    await Promise.all([...new Set(gone.map((r) => r.fileKey))].filter((k) => !left.has(k)).map((k) => idb.del('files', k)));
-  } catch {
-    /* the store is unavailable: the drawings are gone from this session all the same */
-  }
   return gone.length;
 }

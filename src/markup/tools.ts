@@ -405,8 +405,16 @@ export function pointerMove(sx: number, sy: number, e: PointerEvent): boolean {
   return false;
 }
 
-export function pointerUp(sx: number, sy: number, e: PointerEvent): boolean {
-  const tool = MK.tool;
+/** Finish an interrupted drag at its last valid position. Do not create a shape or a click. */
+export function interruptPointer(): void {
+  if (drag && drag.kind !== 'deselect') finishDrag(drag.sx, drag.sy);
+  drag = null;
+  dragSnap = null;
+  if (draft?.down) draft = null;
+  emit('render');
+}
+
+function finishDrag(sx: number, sy: number): boolean {
   if (drag) {
     const d = drag;
     drag = null;
@@ -441,6 +449,12 @@ export function pointerUp(sx: number, sy: number, e: PointerEvent): boolean {
     port.canvas.style.cursor = '';
     return true;
   }
+  return false;
+}
+
+export function pointerUp(sx: number, sy: number, e: PointerEvent): boolean {
+  if (drag) return finishDrag(sx, sy);
+  const tool = MK.tool;
   if (!tool || !draft) return !!tool;
   const p = place(sx, sy, e.shiftKey, orthoFrom());
   const down = draft.down;

@@ -520,7 +520,13 @@ export class Renderer {
     if (!this.sharp || !this.gl?.ok || this.hold || S.anim || view3dOn() || this.boost !== 1) return;
     // the focus floor (drawn at half strength or more) is re-rendered from its PDF at every zoom, as a vector
     // viewer does; fainter ghost floors only beyond the tiles' resolution
-    const list: SharpWant[] = this.drawn.filter((d) => d.alpha > 0.03).slice(0, 6).map((d) => ({ sheet: d.sheet, m: d.m, always: d.alpha >= 0.5 }));
+    const prioritize = S.mode !== 'align' && !diffActive() && !lensClip(this.width, this.height, this.dpr);
+    const focus = S.levels[S.focus];
+    const visible = this.drawn.filter((d) => d.alpha > 0.03);
+    if (prioritize) visible.sort((a, b) => Number(b.sheet.level === focus) - Number(a.sheet.level === focus));
+    const list: SharpWant[] = visible.slice(0, 6).map((d) => ({
+      sheet: d.sheet, m: d.m, always: d.alpha >= 0.5, later: prioritize && d.sheet.level !== focus,
+    }));
     if (!thinLines() && !list.some((w) => w.always || Math.hypot(w.m[0], w.m[1]) > SHARP_FROM)) {
       this.sharp.want([], this.canvas.width, this.canvas.height);
       return;
@@ -731,7 +737,7 @@ export class Renderer {
       for (let i = 0; i < S.levels.length; i++)
         for (const sheet of sheetsAt(i)) {
           const near = Math.abs(i - S.focus) <= span || isGhost(i);
-          this.gl.preload(sheet, near ? mul(vm, alignMat(sheet.id)) : [1, 0, 0, 1, 1e9, 1e9], true, i === S.focus);
+          if (near) this.gl.preload(sheet, mul(vm, alignMat(sheet.id)), true, i === S.focus);
         }
       if (wheelStacks()) {
         // the wheel flips between stacks: the other stacks of this floor are fetched for this view, so a flip shows at once
@@ -741,13 +747,14 @@ export class Renderer {
       return;
     }
     const span = depthReach() + 2;
+    this.cache.preloadBegin();
     for (let i = 0; i < S.levels.length; i++) {
+      if (Math.abs(i - S.focus) > span && !isGhost(i)) continue;
       for (const sheet of sheetsAt(i)) {
         const base = baseLevel(sheet);
         for (const t of tilesInRect(sheet, base, 0, 0, sheet.width - 1, sheet.height - 1)) {
           this.cache.get(sheet, base, t.c, t.r, true);
         }
-        if (Math.abs(i - S.focus) > span && !isGhost(i)) continue;
         const vis = this.visibleTiles(sheet);
         if (!vis) continue;
         for (const t of tilesInRect(sheet, vis.level, ...vis.rect)) this.cache.get(sheet, vis.level, t.c, t.r);

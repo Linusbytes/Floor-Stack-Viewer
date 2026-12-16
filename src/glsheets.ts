@@ -635,6 +635,7 @@ export class GLSheets {
   /** A new preload pass begins (the view settled somewhere else): what only the pass before wanted may be dropped. */
   preloadBegin(): void {
     this.aheadGen++;
+    for (const t of this.tiles.values()) t.pinned = false;
   }
 
   /**

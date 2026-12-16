@@ -7,13 +7,13 @@ import * as A from '../actions.ts';
 import { autoAlign, sayReports } from '../align/auto.ts';
 import { el } from '../markup/commentsUi.ts';
 import { asWindow } from '../markup/io.ts';
-import { pdfDoc } from '../pdfdocs.ts';
+import { acquirePdf } from '../pdfdocs.ts';
 import { S, emit, getAlign, pushAlignUndo, referenceId, saveAlignmentLocal, setAlign, sheetById, toast } from '../state.ts';
 import type { SheetInfo, SheetSet } from '../types.ts';
 import { guessLevel, guessScale, guessSet, matchKnown, setNameFor, sheetIdFor } from './guess.ts';
 import { TILE, dropPrewarm, maxLevelFor, prewarm, releaseUrl, retainUrl, warmLocal } from './localsheets.ts';
 import { addLocalSheets, storeForProject, type NewSheet } from './project.ts';
-import { bringAll, cleanCopy, countEditable, trackSheet } from './comments.ts';
+import { bringPending, cleanCopy, countEditable, trackSheet } from './comments.ts';
 
 const ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff';
 const IMAGE = /\.(png|jpe?g|webp|bmp|gif)$/i;
@@ -83,74 +83,87 @@ async function readFiles(files: File[], onText: () => void, opened: File[]): Pro
   const dpi = S.project.dpi || 200;
   const rows: Row[] = [];
   const blank = (file: File, kind: 'pdf' | 'image'): Row => ({ file, notes: 0, kind, page: 1, pages: 1, width: 0, height: 0, texts: [], stem: '', level: '', set: '', scale: null, on: true, replace: false, touched: { level: false, set: false, replace: false } });
-  await Promise.all(
-    files.map(async (file) => {
-      try {
-        if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
-          // the one parsed copy of this file: the same one draws it afterwards (no second parse)
-          let doc = await pdfDoc(retainUrl(file));
-          opened.push(file);
-          const n = Math.min(doc.numPages, MAX_PAGES);
-          // comments saved in the file (PDF-XChange, Acrobat, this viewer): the drawing is drawn from a copy
-          // without them, and they become markups, so they are not baked into its picture (comments.ts)
-          const notes: number[] = [];
-          for (let p = 1; p <= n; p++) notes.push(countEditable(await (await doc.getPage(p)).getAnnotations().catch(() => [])));
-          let use = file;
-          if (notes.some(Boolean)) {
-            const clean = await cleanCopy(file);
-            if (clean) {
-              use = clean;
-              doc = await pdfDoc(retainUrl(clean));
-              opened.push(clean);
-            }
+  const unreadable: string[] = [];
+  let next = 0;
+  // Bound the number of PDF workers and full-size image decodes started together.
+  const inspect = async (file: File) => {
+    let lease: ReturnType<typeof acquirePdf> | undefined;
+    try {
+      if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
+        // the one parsed copy of this file: the same one draws it afterwards (no second parse)
+        lease = acquirePdf(retainUrl(file));
+        opened.push(file);
+        let doc = await lease.doc;
+        const n = Math.min(doc.numPages, MAX_PAGES);
+        // comments saved in the file (PDF-XChange, Acrobat, this viewer): the drawing is drawn from a copy
+        // without them, and they become markups, so they are not baked into its picture (comments.ts)
+        const notes: number[] = [];
+        for (let p = 1; p <= n; p++) notes.push(countEditable(await (await doc.getPage(p)).getAnnotations().catch(() => [])));
+        let use = file;
+        if (notes.some(Boolean)) {
+          const clean = await cleanCopy(file);
+          if (clean) {
+            use = clean;
+            lease.release();
+            lease = acquirePdf(retainUrl(clean));
+            opened.push(clean);
+            doc = await lease.doc;
           }
-          const mine: Row[] = [];
-          for (let p = 1; p <= n; p++) {
-            const page = await doc.getPage(p);
-            const vp = page.getViewport({ scale: dpi / 72 });
-            const r = blank(use, 'pdf');
-            if (use !== file) {
-              r.orig = file;
-              r.notes = notes[p - 1];
-            }
-            r.page = p;
-            r.pages = doc.numPages;
-            r.width = Math.round(vp.width);
-            r.height = Math.round(vp.height);
-            mine.push(r);
-          }
-          rows.push(...mine);
-          // text: after the dialog is up
-          void (async () => {
-            for (const r of mine) {
-              try {
-                const tc = await (await doc.getPage(r.page)).getTextContent();
-                r.texts = (tc.items as any[]).map((it) => (typeof it.str === 'string' ? it.str.trim() : '')).filter(Boolean);
-                guessRow(r);
-                onText();
-              } catch {
-                /* no text layer */
-              }
-            }
-          })();
-          if (doc.numPages > MAX_PAGES) toast(`${file.name}: the first ${MAX_PAGES} of ${doc.numPages} pages are offered`);
-        } else {
-          const bmp = await createImageBitmap(file);
-          const k = Math.min(1, MAX_IMAGE / Math.max(bmp.width, bmp.height));
-          const r = blank(file, 'image');
-          r.width = Math.max(1, Math.round(bmp.width * k));
-          r.height = Math.max(1, Math.round(bmp.height * k));
-          bmp.close();
-          rows.push(r);
         }
-      } catch (err) {
-        console.warn('upload:', file.name, err);
-        toast(`${file.name} could not be read as a drawing`);
+        const mine: Row[] = [];
+        for (let p = 1; p <= n; p++) {
+          const page = await doc.getPage(p);
+          const vp = page.getViewport({ scale: dpi / 72 });
+          const r = blank(use, 'pdf');
+          if (use !== file) {
+            r.orig = file;
+            r.notes = notes[p - 1];
+          }
+          r.page = p;
+          r.pages = doc.numPages;
+          r.width = Math.round(vp.width);
+          r.height = Math.round(vp.height);
+          mine.push(r);
+        }
+        rows.push(...mine);
+        // The counts and dimensions are ready. Keep the document while guesses finish.
+        const textLease = lease;
+        lease = undefined;
+        void (async () => {
+          for (const r of mine) {
+            try {
+              const tc = await (await doc.getPage(r.page)).getTextContent();
+              r.texts = (tc.items as any[]).map((it) => (typeof it.str === 'string' ? it.str.trim() : '')).filter(Boolean);
+              guessRow(r);
+              onText();
+            } catch {
+              /* no text layer */
+            }
+          }
+        })().finally(textLease.release);
+        if (doc.numPages > MAX_PAGES) toast(`${file.name}: the first ${MAX_PAGES} of ${doc.numPages} pages are offered`);
+      } else {
+        const bmp = await createImageBitmap(file);
+        const k = Math.min(1, MAX_IMAGE / Math.max(bmp.width, bmp.height));
+        const r = blank(file, 'image');
+        r.width = Math.max(1, Math.round(bmp.width * k));
+        r.height = Math.max(1, Math.round(bmp.height * k));
+        bmp.close();
+        rows.push(r);
       }
-    }),
-  );
-  // files in the order given, pages in order
-  rows.sort((a, b) => files.indexOf(a.file) - files.indexOf(b.file) || a.page - b.page);
+    } catch (err) {
+      console.warn('upload:', file.name, err);
+      unreadable.push(file.name);
+    } finally {
+      lease?.release();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(files.length, 3) }, async () => {
+    while (next < files.length) await inspect(files[next++]);
+  }));
+  if (unreadable.length) alert('These drawings could not be read. Check the files and try again.\n' + unreadable.join('\n'));
+  const order = new Map(files.map((file, i) => [file, i]));
+  rows.sort((a, b) => order.get(a.orig ?? a.file)! - order.get(b.orig ?? b.file)! || a.page - b.page);
   rows.forEach(guessRow);
   return rows;
 }
@@ -385,6 +398,7 @@ function build(choice: Choice): NewSheet[] {
   const sets = new Map<string, SheetSet>(); // 'new:<name>' -> the set made for it
   const allSets = new Set(live ? S.project.sets.map((s) => s.id) : []);
   const out: NewSheet[] = [];
+  const fileKeys = new Map<File, string>();
   for (const r of choice.rows) {
     const level = matchKnown(r.level, [...levels, ...out.map((o) => o.sheet.level)]);
     let set: SheetSet | undefined;
@@ -409,7 +423,12 @@ function build(choice: Choice): NewSheet[] {
     };
     // comments left in the picture: the file as it was given is the drawing
     const file = r.orig && !choice.comments ? r.orig : r.file;
-    out.push({ sheet, blob: file, kind: r.kind, fileKey: `${file.name}|${file.size}|${file.lastModified}`, fileName: file.name, set, ...(r.orig && choice.comments && r.notes ? { comments: r.orig } : {}) });
+    let fileKey = fileKeys.get(file);
+    if (!fileKey) {
+      fileKey = 'upload-' + Array.from(crypto.getRandomValues(new Uint32Array(4)), (v) => v.toString(16).padStart(8, '0')).join('');
+      fileKeys.set(file, fileKey);
+    }
+    out.push({ sheet, blob: file, kind: r.kind, fileKey, fileName: file.name, set, ...(r.orig && choice.comments && r.notes ? { comments: r.orig } : {}) });
   }
   return out;
 }
@@ -429,7 +448,17 @@ export async function addDrawings(given?: File[], opts: { standalone?: boolean; 
     if (!files.length) return;
     if (files.length > 2) toast(`Reading ${files.length} files…`);
     let refresh = () => {};
-    const rows = await readFiles(files, () => refresh(), opened);
+    let scheduled = false;
+    const rows = await readFiles(files, () => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        const field = document.activeElement;
+        if (field instanceof HTMLElement && field.closest('.up-rows')) field.addEventListener('blur', () => requestAnimationFrame(refresh), { once: true });
+        else refresh();
+      });
+    }, opened);
     if (!rows.length) return;
     // while the user checks the list, the first drawings are already being rendered: adding them is then instant
     for (const r of rows.filter((x) => x.kind === 'pdf').slice(0, PREWARM)) prewarm(r.file, r.page, r.width, r.height);
@@ -450,12 +479,10 @@ export async function addDrawings(given?: File[], opts: { standalone?: boolean; 
       return;
     }
     const had = new Set(S.project.sheets.map((s) => s.id));
-    const sheets = addLocalSheets(list);
+    const sheets = await addLocalSheets(list);
     for (const s of sheets) trackSheet(s.id); // their markups stay on them when they are placed
-    const notes = list.flatMap((n, i) => (n.comments && sheets[i] ? [{ sheet: sheets[i], from: n.comments, fileName: n.fileName }] : []));
-    if (notes.length) void bringAll(notes);
-    // what is on screen asks for its picture first (next frame); then the rest, one at a time
-    // (now, not later: this is also what claims the pictures prepared while the dialog was open)
+    if (list.some((n) => n.comments)) void bringPending();
+
     const shown = (s: SheetInfo) => Math.abs(S.levels.indexOf(s.level) - S.focus);
     for (const s of [...sheets].sort((a, b) => shown(a) - shown(b))) void warmLocal(s);
     if (!sheets.some((s) => s.level === S.levels[S.focus])) A.setFocus(S.levels.indexOf(sheets[0].level), false);
@@ -464,6 +491,9 @@ export async function addDrawings(given?: File[], opts: { standalone?: boolean; 
     const n = sheets.length;
     toast(`Added ${n} drawing${n > 1 ? 's' : ''}` + (choice.place === 'auto' ? ' · placing…' : ''));
     void placeAdded(sheets, had, choice);
+  } catch (err) {
+    console.warn('Add drawings failed', err);
+    alert('Could not add drawings. Keep your original files and try again.\n' + (err instanceof Error ? err.message : String(err)));
   } finally {
     open = false;
     for (const f of opened) {

@@ -20,7 +20,6 @@ import {
   on,
   rebuildRisers,
   riserByKey,
-  saveSettings,
   store,
   toast,
   type Settings,
@@ -31,7 +30,7 @@ import { gotoIssueId, initIssues, makeIssue, renderIssues, showIssue } from './i
 import { initComments, renderComments } from './markup/commentsUi.ts';
 import { initMeasurePanel } from './markup/measurePanel.ts';
 import { bbox } from './markup/model.ts';
-import { exportMarkups, importMarkups } from './markup/io.ts';
+import { exportStem, importMarkups } from './markup/io.ts';
 import { bindNav, gotoBox, gotoMarkup } from './markup/nav.ts';
 import { MK, byId, loadMarkups, onMarkups, selectedMarkups } from './markup/store.ts';
 import * as MkStore from './markup/store.ts';
@@ -41,7 +40,7 @@ import { clearSearch, initSearch, openSearch, prefetchSearch, refreshSearch } fr
 import { currentTab, initTabs, onTabShown, showTab } from './sideTabs.ts';
 import { bindSnapshot, captureMarkup, snapshot } from './snapshot.ts';
 import { alignMat, sheetsAt } from './state.ts';
-import { pdfDoc, sheetPdfUrl } from './pdfdocs.ts';
+import { withPdf, sheetPdfUrl } from './pdfdocs.ts';
 import { initLineWeights, lineWeightsKey } from './lineWeights.ts';
 import { autoAlign, snapAlign } from './align/auto.ts';
 import { bindPictures, localProjectNames, mergeLocal, restoreLocalAlign } from './local/project.ts';
@@ -94,7 +93,7 @@ async function boot(): Promise<void> {
   if (!localName && !none) A.prefetchText(['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json']);
 
   const projText = localName || none ? null : await A.fetchText('project.json');
-  if (!projText && !localName && !tutorial) localName = (await localProjectNames()).filter((n) => n !== TUTORIAL_NAME)[0] ?? null;
+  if (!projText && !localName && !tutorial && !q.has('project')) localName = (await localProjectNames()).filter((n) => n !== TUTORIAL_NAME)[0] ?? null;
   const emptyProject = (name: string): Project => ({ name, dpi: 200, levels: [], sets: [], defaultSets: [], sheets: [] });
   const project = projText ? (JSON.parse(projText) as Project) : emptyProject(localName ?? 'My drawings');
   // everything stored is keyed by the project's name: the tutorial keeps its own settings, markups and drawings
@@ -102,7 +101,7 @@ async function boot(): Promise<void> {
   if (!projText) S.base = './no-project/'; // nothing is read from the server for a local stack
   S.project = project;
   S.levels = project.levels;
-  if (!(tutorial && !projText)) await mergeLocal(project); // drawings added in this browser, with the levels and sets they bring
+  if (projText || localName) await mergeLocal(project); // drawings added in this browser, with the levels and sets they bring
   if (!project.sheets.length) {
     // nothing to show yet: offer to start from the user's own drawings
     startScreen(projText ? '' : tutorial ? 'The tutorial’s sample drawings are not on this server.' : q.get('project') ? `No project found at ${base}project.json.` : '', !tutorial);
@@ -134,7 +133,7 @@ async function boot(): Promise<void> {
   // drawing only, not for the download to begin after the first frame
   {
     const abs = new URL(S.base, location.href).href;
-    for (const s of sheetsAt(S.focus)) if (s.pdf) void pdfDoc(sheetPdfUrl(abs, s)).catch(() => {});
+    for (const s of sheetsAt(S.focus)) if (s.pdf) void withPdf(sheetPdfUrl(abs, s), async () => {}).catch(() => {});
   }
 
   // alignment and register: the project file, or newer local edits made on top of that same file
@@ -142,6 +141,7 @@ async function boot(): Promise<void> {
   S.alignBase = hash(alignText ?? '');
   const localAlign = store.get<Local>('alignment');
   let stale = false;
+  if (alignText == null && localAlign?.dirty) S.alignBase = localAlign.base;
   try {
     if (localAlign && localAlign.base === S.alignBase) {
       S.alignment = A.parseAlignment(localAlign.data);
@@ -163,6 +163,7 @@ async function boot(): Promise<void> {
   const regText = await A.fetchText('register.csv');
   S.regBase = hash(regText ?? '');
   const localReg = store.get<Local>('register');
+  if (regText == null && localReg?.dirty) S.regBase = localReg.base;
   if (localReg && localReg.base === S.regBase) {
     S.register = Register.fromCsv(localReg.data);
     S.regDirty = localReg.dirty;
@@ -276,9 +277,14 @@ function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {
     },
     properties: () => showTab('props'),
   });
+  let lastSearchRevision = '';
   onMarkups(() => {
+    const revision = `${MK.rev}/${MK.editRev}/${MK.list.length}`;
+    if (revision === lastSearchRevision) return;
+    lastSearchRevision = revision;
     refreshSearch();
   });
+  St.onAlignSaved(refreshSearch);
   if (document.body.dataset.side !== 'closed') showTab(currentTab());
   void canvas;
 }
@@ -287,6 +293,7 @@ function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {
 function dropFiles(files: File[]): void {
   const stem = (n: string) => n.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/(?:[ _-]*(?:comments?|flattened|markups?)|\s*\(\d+\))+$/i, '').toLowerCase();
   const known = new Set(S.project.sheets.map((s) => stem(s.source)));
+  for (const sheet of S.project.sheets) known.add(exportStem(sheet, S.project.sheets).toLowerCase());
   const comments = files.filter((x) => /\.(xfdf|json)$/i.test(x.name) || (/\.pdf$/i.test(x.name) && known.has(stem(x.name))));
   const drawings = files.filter((x) => !comments.includes(x) && isDrawingFile(x));
   if (comments.length) void importMarkups(comments);
@@ -429,12 +436,24 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
 
+  function interruptDrag(): void {
+    Mk.interruptPointer();
+    if (drag?.moved) {
+      if (drag.kind === 'marker') A.commitMove(drag.before!);
+      if (drag.kind === 'sheet') A.sheetDragEnd();
+      if (drag.kind === 'box') Mk.boxPreview(null);
+    }
+    drag = null;
+    canvas.style.cursor = '';
+  }
+
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     const p = pos(e);
     ptrs.set(e.pointerId, p);
     (document.activeElement as HTMLElement | null)?.blur?.();
     if (ptrs.size === 2) {
+      interruptDrag();
       const [a, b] = [...ptrs.values()];
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
       drag = null;
@@ -520,26 +539,24 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
 
   const end = (e: PointerEvent) => {
     const p = pos(e);
-    const had = ptrs.delete(e.pointerId);
+    if (!ptrs.delete(e.pointerId)) return;
     if (pinch) {
       if (ptrs.size < 2) pinch = null;
       drag = null;
       return;
     }
+    if (e.type !== 'pointerup') return interruptDrag();
     const d = drag;
     drag = null;
     canvas.style.cursor = '';
     if (d?.kind === 'box' && d.moved) {
       Mk.pointerUp(p.x, p.y, e); // ends a pending "click on paper deselects" (moved: it keeps the selection)
-      if (e.type === 'pointercancel') Mk.boxPreview(null);
-      else {
-        const n = Mk.boxSelect([d.x0, d.y0, p.x, p.y], !!d.add);
-        if (!n && !d.add) toast('No markups in the box');
-      }
+      const n = Mk.boxSelect([d.x0, d.y0, p.x, p.y], !!d.add);
+      if (!n && !d.add) toast('No markups in the box');
       return;
     }
-    if (had && e.type !== 'pointercancel' && Mk.pointerUp(p.x, p.y, e)) return;
-    if (!d || !had || e.type === 'pointercancel') return;
+    if (Mk.pointerUp(p.x, p.y, e)) return;
+    if (!d) return;
     if (d.kind === 'marker' && d.moved) {
       A.commitMove(d.before!);
       return;
@@ -573,6 +590,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
   };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
+  canvas.addEventListener('lostpointercapture', end);
   canvas.addEventListener('pointerleave', () => {
     S.cursor = null;
     if (S.alignHover) {
@@ -729,11 +747,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
 
   // written at once: saveSettings() only starts a 250 ms timer, which never fires on a page that is closing,
   // so the last pan, zoom or level change before a reload used to be lost
-  const flushSettings = () => {
-    S.settings.focus = S.focus;
-    S.settings.view = { ...S.view };
-    store.set('settings', S.settings);
-  };
+  const flushSettings = St.flushSettings;
   window.addEventListener('beforeunload', flushSettings);
   window.addEventListener('pagehide', flushSettings);
   document.getElementById('help')!.addEventListener('click', (e) => (e.currentTarget as HTMLElement).classList.remove('show'));
@@ -743,7 +757,7 @@ function bindInput(canvas: HTMLCanvasElement, renderer: Renderer): void {
 // minute at most, instead of failing silently. On a static host a deploy replaces the hashed files, so a page left
 // open across a deploy asks for names that no longer exist.
 {
-  let said = 0;
+  let said = -Infinity;
   const chunkError = () => {
     if (performance.now() - said < 60000) return;
     said = performance.now();

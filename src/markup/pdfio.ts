@@ -330,7 +330,16 @@ function specOf(ctx: PDFDocument['context'], d: PDFDict, nmOfRef: Map<string, st
  * sheet's level). AutoCAD SHX text annotations are reported with isShx and no markup.
  */
 export async function readPdfAnnotations(bytes: Uint8Array, sheet: SheetCtx, page = 1): Promise<{ annots: ImportedAnnot[]; geom: PageGeom }> {
+  return readPageAnnotations(await load(bytes), sheet, page);
+}
+
+/** Parse a binder once, then convert individual pages in the correct sheet frame. */
+export async function annotationReader(bytes: Uint8Array) {
   const doc = await load(bytes);
+  return (sheet: SheetCtx, page: number) => readPageAnnotations(doc, sheet, page);
+}
+
+function readPageAnnotations(doc: PDFDocument, sheet: SheetCtx, page: number) {
   const ctx = doc.context;
   const pg = doc.getPage(page - 1);
   const geom = geomOf(pg);

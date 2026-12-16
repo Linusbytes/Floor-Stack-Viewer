@@ -12,7 +12,7 @@
 //    by the sharp pass (sharp.ts), exactly as for the project's own sheets.
 //  - Heavy PDF work runs one job at a time, what is on screen first.
 //  - Stage 1 and the finer tiles are kept in IndexedDB: a reload draws them without pdf.js.
-import { pdfDoc, pdfQuiet } from '../pdfdocs.ts';
+import { acquirePdf, pdfQuiet, type PdfDoc } from '../pdfdocs.ts';
 import type { SheetInfo } from '../types.ts';
 import { idb } from './db.ts';
 
@@ -29,6 +29,7 @@ interface Src {
   kind: 'pdf' | 'image';
   blob: Blob;
   url: string;
+  cachePrefix: string;
   /** pyramid level of the stage-1 picture */
   lp: number;
   stage1: Promise<ImageBitmap> | null;
@@ -61,8 +62,9 @@ let tick = 0;
 
 /** IndexedDB keys of the open project's drawings start with this. */
 /** Key, in the 'tiles' store, of something derived from an uploaded sheet (it goes when the sheet is removed or replaced). */
-export function localCacheKey(sheetId: string, what: string): string {
-  return prefix + sheetId + '/' + what;
+export function localCacheKey(sheet: SheetInfo, what: string): string | null {
+  const src = srcs.get(sheet.id);
+  return src?.sheet === sheet ? src.cachePrefix + what : null;
 }
 
 export function setLocalProject(name: string): void {
@@ -167,7 +169,17 @@ async function renderPage(url: string, pageNo: number, sheetWidth: number, maxLe
 
 /** The same, with the canvas handed over at once: it fills in while `done` is pending. */
 async function startRender(url: string, pageNo: number, sheetWidth: number, maxLevel: number, level: number, x0: number, y0: number, w: number, h: number): Promise<{ cv: HTMLCanvasElement; done: Promise<HTMLCanvasElement> }> {
-  const doc = await pdfDoc(url);
+  const lease = acquirePdf(url);
+  try {
+    const { cv, done } = await beginPage(await lease.doc, pageNo, sheetWidth, maxLevel, level, x0, y0, w, h);
+    return { cv, done: done.finally(lease.release) };
+  } catch (err) {
+    lease.release();
+    throw err;
+  }
+}
+
+async function beginPage(doc: PdfDoc, pageNo: number, sheetWidth: number, maxLevel: number, level: number, x0: number, y0: number, w: number, h: number) {
   const page = await doc.getPage(pageNo);
   const base = page.getViewport({ scale: 1 });
   // sheet px are page points x dpi / 72; this level is 2^(level - maxLevel) of that
@@ -226,14 +238,16 @@ export function dropPrewarm(blob: Blob): void {
 
 // ---------------------------------------------------------------- registry
 /** Makes a sheet drawable from its file. Its `pdf` becomes a blob: URL of the file (read by pdf.js). */
-export function registerLocal(sheet: SheetInfo, blob: Blob, kind: 'pdf' | 'image'): void {
+export function registerLocal(sheet: SheetInfo, blob: Blob, kind: 'pdf' | 'image', fileKey: string): void {
   if (srcs.has(sheet.id)) dropLocal(sheet.id, false);
   const url = retainUrl(blob);
   if (kind === 'pdf') sheet.pdf = url;
   else delete sheet.pdf;
   sheet.local = kind;
   const lp = kind === 'image' ? sheet.maxLevel : stage1Level(sheet.width, sheet.height, sheet.maxLevel);
-  srcs.set(sheet.id, { sheet, kind, blob, url, lp, stage1: null, stage1Blob: null, preview: null, thumb: null, full: null, used: 0, decoded: false, draft: null, look: null, lookDone: null });
+  // A late write from another tab or an old render can never serve a replacement.
+  const cachePrefix = prefix + sheet.id + '/' + encodeURIComponent(fileKey) + '/' + (sheet.page ?? 1) + '/';
+  srcs.set(sheet.id, { sheet, kind, blob, url, cachePrefix, lp, stage1: null, stage1Blob: null, preview: null, thumb: null, full: null, used: 0, decoded: false, draft: null, look: null, lookDone: null });
 }
 
 export function isRegistered(id: string): boolean {
@@ -338,7 +352,7 @@ function stage1(s: Src, urgent = false): Promise<ImageBitmap> {
   s.used = ++tick;
   if (s.stage1) return s.stage1;
   s.look = new Promise<void>((r) => (s.lookDone = r));
-  const key = prefix + s.sheet.id + '/stage1';
+  const key = s.cachePrefix + 'stage1';
   const had = s.stage1Blob;
   // what the upload dialog prepared is claimed now (it is let go as soon as the dialog closes)
   const pageNo = s.sheet.page ?? 1;
@@ -400,16 +414,16 @@ function stage1(s: Src, urgent = false): Promise<ImageBitmap> {
     })();
     return bmp;
   })();
-  s.stage1.catch(() => (s.stage1 = null));
-  trimStage1();
+  void s.stage1.then(trimStage1, () => { s.stage1 = null; s.full = null; });
   return s.stage1;
 }
 
 /** Decoded stage-1 pictures of sheets not used lately are let go (they decode again from the kept blob). */
 function trimStage1(): void {
-  const live = [...srcs.values()].filter((s) => s.stage1 && s.decoded && s.stage1Blob && s.kind === 'pdf').sort((a, b) => a.used - b.used);
+  const live = [...srcs.values()].filter((s) => s.stage1 && s.decoded && s.stage1Blob).sort((a, b) => a.used - b.used);
   for (const s of live.slice(0, Math.max(0, live.length - STAGE1_KEEP))) {
     s.stage1 = null;
+    s.full = null;
     s.decoded = false;
   }
 }
@@ -508,7 +522,7 @@ async function runChunk(s: Src, level: number, cc: number, cr: number): Promise<
           tc.width = tc.height = 0;
           if (!b || srcs.get(sheet.id) !== s) return;
           memPut(key, b);
-          void idb.put('tiles', prefix + key, b).catch(() => {});
+          void idb.put('tiles', s.cachePrefix + key, b).catch(() => {});
           if (provisional.delete(key)) refinedSubs.forEach((fn) => fn(sheet.id, level, c, r));
         }),
       );
@@ -536,7 +550,8 @@ export async function localTile(sheet: SheetInfo, level: number, c: number, r: n
     const key = `${sheet.id}/${level}/${c}_${r}`;
     let blob = memGet(key);
     if (!blob) {
-      blob = await idb.get<Blob>('tiles', prefix + key).catch(() => undefined);
+      blob = await idb.get<Blob>('tiles', s.cachePrefix + key).catch(() => undefined);
+      if (srcs.get(sheet.id) !== s) throw new Error('Dropped');
       if (blob) memPut(key, blob);
     }
     if (blob) {

@@ -26,6 +26,12 @@ const opts = {
 };
 const levelOf = new Map(proj.sheets.map((s) => [s.id, s.level]));
 
+test('the search limit includes markup matches', () => {
+  const m = { id: 'x', level: 'L1', text: 'tag', box: [1, 2, 3, 4] as [number, number, number, number] };
+  assert.equal(search(new Map(), [m, m], 'tag', { ...opts, limit: 1 }).length, 1);
+  assert.equal(search(index, [m], 'tag', { ...opts, limit: 0 }).length, 0);
+});
+
 test('index covers every sheet', () => {
   // a clean layout (no tags) carries a few dozen labels; a full drawing carries hundreds
   for (const sh of proj.sheets) assert.ok((index.get(sh.id)?.length ?? 0) > 20, sh.id);

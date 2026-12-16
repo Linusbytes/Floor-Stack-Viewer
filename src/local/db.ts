@@ -35,12 +35,32 @@ function run<T>(store: StoreName, mode: IDBTransactionMode, fn: (s: IDBObjectSto
     (db) =>
       new Promise<T>((resolve, reject) => {
         const tx = db.transaction(store, mode);
-        const req = fn(tx.objectStore(store));
+        let req: IDBRequest<T> | void;
+        try { req = fn(tx.objectStore(store)); }
+        catch (err) { tx.abort(); reject(err); return; }
         tx.oncomplete = () => resolve(req ? req.result : (undefined as T));
         tx.onerror = () => reject(tx.error);
         tx.onabort = () => reject(tx.error ?? new Error('aborted'));
       }),
   );
+}
+
+/** Read and change drawing metadata and its blobs as one committed operation. */
+export async function drawingTransaction(
+  update: (records: import('./project.ts').LocalRecord[], sheets: IDBObjectStore, files: IDBObjectStore, tiles: IDBObjectStore) => void,
+): Promise<void> {
+  const db = await open();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(['files', 'sheets', 'tiles'], 'readwrite');
+    const sheets = tx.objectStore('sheets');
+    const request = sheets.getAll();
+    request.onsuccess = () => {
+      try { update(request.result, sheets, tx.objectStore('files'), tx.objectStore('tiles')); }
+      catch (err) { tx.abort(); reject(err); }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('Drawing changes could not be saved'));
+  });
 }
 
 export const idb = {

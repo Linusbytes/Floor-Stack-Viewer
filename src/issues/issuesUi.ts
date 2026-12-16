@@ -119,18 +119,19 @@ export function renderIssues(): void {
     sel(F.owner, [['', 'Owner'], ...owners.map((o) => [o, o] as [string, string])], 'Owner', (v) => (F.owner = v)),
     ...ISSUE_STATUSES.map((s) => el('button', { class: 'chip st' + (F.status.has(s) ? ' on' : ''), style: `--c:${issueStatusColour(s)}`, title: `Show ${s}`, onclick: () => { if (F.status.has(s)) F.status.delete(s); else F.status.add(s); renderIssues(); } }, s)),
     el('button', { class: 'chip' + (F.overdue ? ' on' : ''), title: 'Overdue only', onclick: () => { F.overdue = !F.overdue; renderIssues(); } }, `⏰ ${overdueN}`),
-    el('input', { type: 'search', placeholder: 'Filter…', value: F.text, oninput: (e: Event) => { F.text = (e.target as HTMLInputElement).value; renderTable(rows, tbody); }, class: 'is-q' }),
+    el('input', { type: 'search', placeholder: 'Filter…', value: F.text, oninput: (e: Event) => { F.text = (e.target as HTMLInputElement).value; const shown = filtered(); renderTable(shown, tbody); count.textContent = `${shown.length} / ${all.length}`; }, class: 'is-q' }),
   );
   const head = (c: Col, t: string, title = t) => el('th', { class: F.sort === c ? (F.dir > 0 ? 'asc' : 'desc') : '', title: `Sort by ${title}`, onclick: () => { F.dir = F.sort === c ? -F.dir : 1; F.sort = c; renderIssues(); } }, t);
   const tbody = el('tbody');
   const table = el('table', { class: 'is-table' },
     el('thead', null, el('tr', null, head('id', 'ID'), head('level', 'Lvl', 'level'), head('title', 'Title'), head('status', 'Status'), head('owner', 'Owner'), head('due', 'Due'), head('priority', 'Pri', 'priority'), head('category', 'Cat', 'category'))),
     tbody);
+  const count = el('span', { class: 'dim' }, `${rows.length} / ${all.length}`);
   const bar = el('div', { class: 'is-bar' },
-    el('span', { class: 'dim' }, `${rows.length} / ${all.length}`),
+    count,
     el('span', { class: 'grow' }),
-    el('button', { class: 'pb', title: 'Export the issues shown to Excel (one row each, thumbnail, link back)', onclick: () => void exportXlsx(rows) }, 'XLSX'),
-    el('button', { class: 'pb', title: 'Export the issues shown as PDF issue sheets (crop, fields, replies) with a comment summary', onclick: () => void exportPdf(rows) }, 'PDF'),
+    el('button', { class: 'pb', title: 'Export the issues shown to Excel (one row each, thumbnail, link back)', onclick: () => void exportXlsx(filtered()) }, 'XLSX'),
+    el('button', { class: 'pb', title: 'Export the issues shown as PDF issue sheets (crop, fields, replies) with a summary of all visible comments', onclick: () => void exportPdf(filtered()) }, 'PDF'),
   );
   renderTable(rows, tbody);
   const editor = el('div', { class: 'is-editor', id: 'is-editor' });
@@ -140,9 +141,7 @@ export function renderIssues(): void {
 }
 
 function renderTable(rows: Markup[], tbody: HTMLElement): void {
-  const q = F.text.trim().toLowerCase();
-  const list = q ? rows.filter((m) => `${m.issue!.id} ${m.issue!.title} ${m.issue!.owner} ${m.issue!.category} ${m.text}`.toLowerCase().includes(q)) : rows;
-  tbody.replaceChildren(...list.map((m) => {
+  tbody.replaceChildren(...rows.map((m) => {
     const i = m.issue!;
     const od = isOverdue(i);
     return el('tr', { class: (m.id === current ? 'cur ' : '') + (od ? 'od' : ''), onclick: () => { current = m.id; gotoMarkup(m); renderIssues(); } },
@@ -219,7 +218,7 @@ async function rowsFor(ms: Markup[], withThumbs: boolean): Promise<IssueRow[]> {
   const out: IssueRow[] = [];
   let n = 0;
   const st = S.settings;
-  const now = JSON.stringify([MK.rev, MK.editRev, MK.list.length, st.activeSets, st.depthAbove, st.depthBelow, st.ghostsOn, st.ghostOpacity, st.pickedLevels, st.levels, S.alignment, document.getElementById('view')?.clientWidth, document.getElementById('view')?.clientHeight]);
+  const now = JSON.stringify([MK.rev, MK.editRev, MK.list.length, S.project.sheets.map((s) => [s.id, s.pdf, s.rev]), st.activeSets, st.setOpacity, st.depthAbove, st.depthBelow, st.ghostsOn, st.ghostOpacity, st.pickedLevels, st.levels, S.alignment, document.getElementById('view')?.clientWidth, document.getElementById('view')?.clientHeight]);
   if (now !== thumbsFor) {
     thumbsFor = now;
     thumbs.clear();

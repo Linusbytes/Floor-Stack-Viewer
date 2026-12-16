@@ -10,7 +10,8 @@ import { bbox, type Markup } from './markup/model.ts';
 import { MK, mmPerStackPx } from './markup/store.ts';
 import { buildPdf, flateImage, type PdfImage } from './pdf.ts';
 import type { Renderer } from './renderer.ts';
-import { S, emit, isGhost, sheetsAt, toast } from './state.ts';
+import { S, emit, flushSettings, isGhost, sheetsAt, toast } from './state.ts';
+import { V } from './view3d.ts';
 
 let renderer: Renderer;
 let busy = false;
@@ -266,13 +267,37 @@ function pickRegion(done: (r: [number, number, number, number]) => void): void {
   });
 }
 
-/**
- * A crop around a markup on its own level (issue export): moves the view there,
- * renders, and puts the view back. Returns PNG (and JPEG) bytes.
- */
-export async function captureMarkup(m: Markup, maxPx: number): Promise<{ png: Uint8Array; jpeg: Uint8Array; width: number; height: number } | null> {
-  const keep = { view: { ...S.view }, focus: S.focus, sel: [...MK.selected], flash: MK.flash };
+let captures = Promise.resolve();
+
+/** Serialise issue crops. Each one uses the issue's own floor and drawing. */
+export function captureMarkup(m: Markup, maxPx: number) {
+  const next = captures.then(() => captureOne(m, maxPx));
+  captures = next.then(() => {}, () => {});
+  return next;
+}
+
+async function captureOne(m: Markup, maxPx: number) {
+  const li = S.levels.indexOf(m.level);
+  const sheet = S.project.sheets.find((s) => s.id === m.sheet);
+  if (li < 0 || (m.sheet && (!sheet || sheet.level !== m.level))) return null;
+  const keep = {
+    view: S.view, focus: S.focus, focusPos: S.focusPos, anim: S.anim, mode: S.mode, settings: S.settings,
+    sel: MK.selected, flash: MK.flash, three: V.on,
+  };
+  flushSettings();
+  S.capturingIssue = true;
   try {
+    const st = keep.settings;
+    S.settings = {
+      ...st, diff: false, lens: 'off', ghostsOn: false, pickedLevels: null,
+      activeSets: sheet ? [sheet.set] : st.activeSets,
+      setOpacity: sheet ? { ...st.setOpacity, [sheet.set]: 1 } : st.setOpacity,
+      levels: { ...st.levels, [m.level]: { ...st.levels[m.level], visible: true, opacity: 1 } },
+    };
+    S.mode = 'view';
+    V.on = false;
+    S.focus = S.focusPos = li;
+    S.anim = null;
     const b = bbox(m);
     if (m.type === 'note') {
       b[2] = b[0] + 30;
@@ -283,8 +308,6 @@ export async function captureMarkup(m: Markup, maxPx: number): Promise<{ png: Ui
     // the markup in the middle third, with context around it
     const z = Math.min(A.MAX_ZOOM, Math.min((W * 0.4) / bw, (H * 0.4) / bh));
     S.view = { zoom: z, x: W / 2 - ((b[0] + b[2]) / 2) * z, y: H / 2 - ((b[1] + b[3]) / 2) * z };
-    const li = S.levels.indexOf(m.level);
-    if (li >= 0) A.setFocus(li, false);
     MK.selected = [];
     MK.flash = null;
     const cw = Math.min(W, (bw * z) / 0.4), ch = Math.min(H, (bh * z) / 0.4);
@@ -320,7 +343,13 @@ export async function captureMarkup(m: Markup, maxPx: number): Promise<{ png: Ui
     return null;
   } finally {
     S.view = keep.view;
-    A.setFocus(keep.focus, false);
+    S.focus = keep.focus;
+    S.focusPos = keep.focusPos;
+    S.anim = keep.anim;
+    S.settings = keep.settings;
+    S.mode = keep.mode;
+    V.on = keep.three;
+    S.capturingIssue = false;
     MK.selected = keep.sel;
     MK.flash = keep.flash;
     emit('render', 'status', 'rail');

@@ -15,14 +15,14 @@
 .sr-prog { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; }
 .sr-prog[hidden] { display: none; }
 .sr-prog::after { content: ''; display: block; height: 100%; width: calc(var(--p, 0) * 100%); background: var(--accent); transition: width 0.15s; }
-.sr-list { display: flex; flex-direction: column; overflow-y: auto; min-height: 0; max-height: calc(100vh - 220px); }
-.sr-group { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 3px 4px; font: inherit; font-size: 12px; color: var(--text); text-align: left; background: var(--panel2); border: 0; border-radius: 3px; cursor: pointer; }
+.sr-list { display: block; overflow-anchor: none; overflow-y: auto; min-height: 0; max-height: calc(100vh - 220px); }
+.sr-group { display: flex; align-items: center; gap: 6px; padding: 3px 4px; font: inherit; font-size: 12px; color: var(--text); text-align: left; background: var(--panel2); border: 0; border-radius: 3px; cursor: pointer; }
 .sr-group::before { content: '▾'; color: var(--dim); font-size: 10px; width: 10px; }
 .sr-group.shut::before { content: '▸'; }
 .sr-group .lv { font-weight: 700; }
 .sr-group .sh { color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sr-group .n { color: var(--dim); font-variant-numeric: tabular-nums; }
-.sr-rows { display: flex; flex-direction: column; }
+.sr-list > button { box-sizing: border-box; height: 24px; width: 100%; margin: 0; }
 .sr-row { display: flex; align-items: center; gap: 6px; padding: 2px 4px 2px 16px; font: inherit; font-size: 12px; color: var(--text); text-align: left; background: none; border: 0; border-left: 2px solid transparent; cursor: pointer; }
 .sr-row:hover { background: var(--panel2); }
 .sr-row.cur { border-left-color: #f76707; background: var(--panel2); }

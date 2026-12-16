@@ -11,7 +11,7 @@
 // before the drawing has been placed.
 import { apply, invert, mul, type Mat } from '../affine.ts';
 import { mapMarkup } from '../markup/arrange.ts';
-import { MK, beginEdit, byId, mmPerStackPx, pushUndo, touched } from '../markup/store.ts';
+import { MK, beginEdit, byId, mmPerStackPx, pushUndo, saveNow, touched } from '../markup/store.ts';
 import { S, alignMat, onAlignSaved, toast } from '../state.ts';
 import type { SheetInfo } from '../types.ts';
 import { idb } from './db.ts';
@@ -39,52 +39,57 @@ export async function cleanCopy(file: File): Promise<File | null> {
 }
 
 /** Reads the comments of a sheet's page from the file as it was given; they become markups on that sheet. Returns how many. */
-export async function bringComments(sheet: SheetInfo, from: Blob, fileName: string): Promise<number> {
+type Reader = Awaited<ReturnType<typeof import('../markup/pdfio.ts').annotationReader>>;
+
+async function bringComments(sheet: SheetInfo, read: Reader, fileName: string): Promise<number> {
   const io = await pdfio();
+  if (!S.project.sheets.includes(sheet)) return 0;
   trackSheet(sheet.id);
   const ctx = { id: sheet.id, level: sheet.level, dpi: S.project.dpi, align: alignMat(sheet.id), fileName, mmPerStackPx: mmPerStackPx(sheet.id) };
-  const { annots } = await io.readPdfAnnotations(new Uint8Array(await from.arrayBuffer()), ctx, sheet.page ?? 1);
+  const { annots } = read(ctx, sheet.page ?? 1);
   const ms = annots.filter((a) => a.markup && !a.isShx && !a.isReplyOrState).map((a) => a.markup!);
   if (!ms.length) return 0;
-  // the drawing was placed while the file was being read: the comments go where it is now
-  const now = alignMat(sheet.id);
-  if (now.some((v, i) => Math.abs(v - ctx.align[i]) > 1e-9)) {
-    const T = mul(now, invert(ctx.align));
-    for (const m of ms) mapMarkup(m, (p) => apply(T, p));
-  }
-  pushUndo(beginEdit(ms.map((m) => m.id)));
+  const names = new Set(ms.map((m) => m.id));
+  pushUndo(beginEdit(MK.list.filter((m) => m.sheet === sheet.id && names.has(m.pdfName ?? m.id)).map((m) => m.id)));
   MK.list = io.mergeImport(MK.list, ms, [], fileName).markups;
   touched();
   return ms.length;
 }
 
-/** After drawings were added: their comments, read in the background. */
-export async function bringAll(list: { sheet: SheetInfo; from: Blob; fileName: string }[]): Promise<void> {
-  let n = 0;
-  for (const x of list) {
-    try {
-      n += await bringComments(x.sheet, x.from, x.fileName);
-    } catch (err) {
-      console.warn('comments:', x.fileName, err);
-      toast(`The comments in ${x.fileName} could not be read`);
-    }
-  }
-  if (n) toast(`${n} comment${n > 1 ? 's' : ''} from the PDF${list.length > 1 ? 's' : ''} can be edited and deleted (Comments pane)`);
-}
+const importing = new Set<string>();
 
-/** Start-up: comments of drawings that were stored for this stack before it was opened (a new stack made from files). */
+/** Keep the original until every converted page has been saved. Interrupted imports retry on reload. */
 export async function bringPending(): Promise<void> {
   const todo = localRecords().filter((r) => r.comments);
-  const list: { sheet: SheetInfo; from: Blob; fileName: string }[] = [];
-  for (const rec of todo) {
-    const key = rec.comments!;
-    const f = await idb.get<{ name: string; blob: Blob }>('files', key).catch(() => undefined);
-    const sheet = S.project.sheets.find((s) => s.id === rec.sheet.id);
-    clearPendingComments(rec.sheet.id);
-    if (f && sheet) list.push({ sheet, from: f.blob, fileName: f.name });
+  for (const key of new Set(todo.map((r) => r.comments!))) {
+    if (importing.has(key)) continue;
+    importing.add(key);
+    try {
+      const f = await idb.get<{ name: string; blob: Blob }>('files', key);
+      if (!f) throw new Error('Original PDF missing');
+      const read = await (await pdfio()).annotationReader(new Uint8Array(await f.blob.arrayBuffer()));
+      const done = [];
+      let n = 0;
+      for (const rec of todo) {
+        if (rec.comments !== key || !localRecords().includes(rec)) continue;
+        const sheet = S.project.sheets.find((s) => s.id === rec.sheet.id);
+        if (!sheet) continue;
+        const count = await bringComments(sheet, read, f.name);
+        if (!count) continue;
+        n += count;
+        done.push(rec);
+      }
+      if (done.length && await saveNow()) {
+        for (const rec of done) await clearPendingComments(rec);
+        toast(`${n} PDF comment${n === 1 ? '' : 's'} imported`);
+      } else if (!done.length) toast('No editable comments found. The original PDF was retained.');
+    } catch (err) {
+      console.warn('Pending PDF comments', err);
+      toast('PDF comments could not be imported. Reload to retry.');
+    } finally {
+      importing.delete(key);
+    }
   }
-  await bringAll(list);
-  for (const key of new Set(todo.map((r) => r.comments!))) void idb.del('files', key).catch(() => {});
 }
 
 // ---------------------------------------------------------------- markups stay on their (added) drawing

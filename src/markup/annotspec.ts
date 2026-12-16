@@ -26,6 +26,8 @@ import {
 import { mapPts, matScale, pdfToStack, stackToPdf, type PageGeom } from './pagemap.ts';
 
 export interface SheetCtx {
+  /** One-based page in the source PDF. */
+  page?: number;
   id: string;
   level: string;
   dpi: number;
@@ -152,7 +154,7 @@ export function buildSpecs(sheet: SheetCtx, geom: PageGeom, markups: Markup[], l
     const s: Spec = {
       subtype: 'Square',
       rect,
-      nm: m.id,
+      nm: m.pdfName ?? m.id,
       t: m.author,
       subj: m.subject || TOOL_NAMES[m.type],
       contents: contentsOf(m, lab),
@@ -259,14 +261,14 @@ export function buildSpecs(sheet: SheetCtx, geom: PageGeom, markups: Markup[], l
     for (const r of m.replies) {
       out.push({
         subtype: 'Text', rect: at, nm: r.id, t: r.author, subj: 'Reply', contents: r.text, f: 28, name: 'Comment',
-        m: dateOf(r.date) ?? new Date(), creation: dateOf(r.date), irtNm: m.id, rt: 'R', c: rgbArray('#ffd43b'),
+        m: dateOf(r.date) ?? new Date(), creation: dateOf(r.date), irtNm: m.pdfName ?? m.id, rt: 'R', c: rgbArray('#ffd43b'),
         ap: { ops: '', bbox: at, font: false, bold: false, ca: 1, fillCa: 1 },
       });
     }
     if (m.state && m.state !== 'None') {
       out.push({
-        subtype: 'Text', rect: at, nm: `${m.id}-state`, t: m.author, subj: 'Status', contents: `${m.state} set by ${m.author || 'user'}`,
-        f: 30, name: 'Comment', m: dateOf(m.modified) ?? new Date(), irtNm: m.id, rt: 'R', stateModel: 'Review', state: m.state,
+        subtype: 'Text', rect: at, nm: `${m.pdfName ?? m.id}-state`, t: m.author, subj: 'Status', contents: `${m.state} set by ${m.author || 'user'}`,
+        f: 30, name: 'Comment', m: dateOf(m.modified) ?? new Date(), irtNm: m.pdfName ?? m.id, rt: 'R', stateModel: 'Review', state: m.state,
         ap: { ops: '', bbox: at, font: false, bold: false, ca: 1, fillCa: 1 },
       });
     }
@@ -548,19 +550,23 @@ const sig = (m: Markup) =>
  */
 export function mergeImport(existing: Markup[], imported: Markup[], sheetIds: string[], file: string): MergeResult {
   const now = new Date().toISOString();
-  const byId = new Map(imported.map((m) => [m.id, m]));
+  // /NM is scoped to the page. Keep an independent viewer identity for each sheet.
+  const key = (m: Markup) => JSON.stringify([m.sheet ?? '', m.pdfName ?? m.id]);
+  const byId = new Map(imported.map((m) => [key(m), m]));
+  const used = new Set(existing.map((m) => m.id));
   let added = 0, updated = 0, unchanged = 0, missing = 0;
   const out: Markup[] = [];
   const seen = new Set<string>();
   for (const ex of existing) {
-    const im = byId.get(ex.id);
+    const im = byId.get(key(ex));
     if (im) {
-      seen.add(ex.id);
+      seen.add(key(ex));
       const replies = [...im.replies];
       for (const r of ex.replies) if (!replies.some((x) => x.id === r.id)) replies.push(r);
       const merged: Markup = {
         ...ex,
         ...im,
+        id: ex.id,
         replies,
         issue: im.issue ? { ...im.issue, raised: im.issue.raised || ex.issue?.raised || '' } : ex.issue,
         ext: ex.ext || im.ext ? { ...(ex.ext ?? {}), ...(im.ext ?? {}) } : undefined,
@@ -585,10 +591,12 @@ export function mergeImport(existing: Markup[], imported: Markup[], sheetIds: st
     } else out.push(ex);
   }
   for (const im of imported) {
-    if (seen.has(im.id)) continue;
-    seen.add(im.id);
+    if (seen.has(key(im))) continue;
+    seen.add(key(im));
+    const entry = used.has(im.id) ? { ...im, id: newName(), pdfName: im.pdfName ?? im.id } : im;
+    used.add(entry.id);
     added++;
-    out.push({ ...im, origin: { file, date: now }, ...(im.sheet ? { exported: [im.sheet] } : {}) });
+    out.push({ ...entry, origin: { file, date: now }, ...(im.sheet ? { exported: [im.sheet] } : {}) });
   }
   return { markups: out, added, updated, unchanged, missing };
 }

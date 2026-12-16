@@ -6,6 +6,7 @@ import { S, alignMat, emit, getAlign, hash, levelOpacity, levelSettings, sheetBy
 import { idb } from '../local/db.ts';
 import type { Pt, SheetInfo } from '../types.ts';
 import {
+  CLOSED_TYPES,
   FILLABLE_TYPES,
   MARKUP_TYPES,
   MEASURE_TYPES,
@@ -23,6 +24,7 @@ import {
   shadeDefaults,
   toolDefaults,
   type Markup,
+  type MarkupFile,
   type MarkupStyle,
   type MarkupType,
 } from './model.ts';
@@ -148,14 +150,14 @@ let unsaved: Set<string> | null = new Set();
 let stored = new Set<string>();
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
-function saveNow(): void {
+let saving = 0;
+export async function saveNow(): Promise<boolean> {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
   if (!useDb) {
-    store.set('markups', { base: MK.base, data: serialize(), dirty: MK.dirty } satisfies Local);
-    return;
+    return store.set('markups', { base: MK.base, data: serialize(), dirty: MK.dirty } satisfies Local);
   }
-  const all = unsaved === null;
+  const all = unsaved === null || saving > 0;
   const want = unsaved;
   unsaved = new Set();
   const now = new Set<string>();
@@ -166,22 +168,24 @@ function saveNow(): void {
   }
   const dels: string[] = [];
   for (const id of stored) if (!now.has(id)) dels.push(dbKey('m/' + id));
-  stored = now;
   const meta: Meta = { base: MK.base, dirty: MK.dirty, calibration: MK.calibration, order: MK.list.map((m) => m.id) };
   puts.push([dbKey('meta'), meta]);
-  idb.batch('markups', puts, dels).then(
-    () => store.remove('markups'), // a copy left there is, from now on, always newer than this one (see below)
-    () => {
-      // not written (the database is held by another tab, or blocked): everything goes again with the next
-      // save, and meanwhile the old way keeps the work
-      unsaved = null;
-      store.set('markups', { base: MK.base, data: serialize(), dirty: MK.dirty } satisfies Local);
-    },
-  );
+  saving++;
+  try {
+    await idb.batch('markups', puts, dels);
+    stored = now;
+    store.remove('markups');
+    return true;
+  } catch {
+    unsaved = null;
+    return store.set('markups', { base: MK.base, data: serialize(), dirty: MK.dirty } satisfies Local);
+  } finally {
+    saving--;
+  }
 }
 /** Saves the markups to the browser (debounced while edits stream in; flushed when the page is hidden). */
 export function saveLocal(): void {
-  if (!raf) return saveNow();
+  if (!raf) return void saveNow();
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 300);
 }
@@ -224,6 +228,7 @@ export async function loadMarkups(fetchText: (name: string) => Promise<string | 
   const text = await fetchText('markups.json');
   MK.base = hash(text ?? '');
   const local = await readLocal();
+  if (text == null && local?.dirty) MK.base = local.base;
   let stale = false;
   try {
     if (local && local.base === MK.base) adopt(local.data, local.dirty);
@@ -244,14 +249,17 @@ export async function loadMarkups(fetchText: (name: string) => Promise<string | 
 }
 
 function adopt(text: string | null, dirty: boolean): void {
-  const f = parseMarkupFile(text, units(), S.project.name);
+  applyReview(parseMarkupFile(text, units(), S.project.name), dirty);
+  MK.undo = [];
+  MK.redo = [];
+}
+
+function applyReview(f: MarkupFile, dirty: boolean): void {
   MK.list = f.markups;
   MK.calibration = f.calibration;
   MK.dirty = dirty;
   MK.selected = [];
   MK.hover = null;
-  MK.undo = [];
-  MK.redo = [];
   MK.hot.clear();
   MK.rev++;
   unsaved = null;
@@ -262,18 +270,40 @@ export function markupFileText(): string {
   return serialize();
 }
 
-/** Replace everything with a markups.json the user opened. */
-export function openMarkupFile(text: string): number {
-  pushUndo();
-  adopt(text, true);
+/** Validate before replacing any part of a review. A calibration-only file leaves the drawing intact. */
+export function openMarkupFile(text: string, swapNotes?: () => void): number {
+  const raw = JSON.parse(text);
+  const f = parseMarkupFile(text, units(), S.project.name);
+  if (raw.markups != null && (!Array.isArray(raw.markups) || raw.markups.length !== f.markups.length))
+    throw new Error('Invalid markup records. The current review was preserved.');
+  for (const [i, m] of f.markups.entries()) {
+    const rec = raw.markups[i];
+    const min = m.type === 'note' ? 1 : m.type === 'callout' ? 4 : CLOSED_TYPES.includes(m.type) ? 3 : 2;
+    const invalid = m.type === 'ink'
+      ? m.inks?.length !== rec.inks?.length || m.inks?.some((stroke, j) => stroke.length !== rec.inks[j]?.length)
+      : m.pts.length < min || m.pts.length !== rec.pts?.length;
+    if (invalid) throw new Error('Invalid geometry in markup ' + (i + 1));
+  }
+  if (raw.calibration != null && (typeof raw.calibration !== 'object' || Array.isArray(raw.calibration) ||
+      Object.keys(raw.calibration).length !== Object.keys(f.calibration).length))
+    throw new Error('Invalid calibration data');
+  if (!f.markups.length && !Object.keys(f.calibration).length && !swapNotes) return 0;
+  const before = beginEdit(f.markups.length ? undefined : []);
+  if (swapNotes) before.swapNotes = swapNotes;
+  pushUndo(before);
+  if (f.markups.length) applyReview(f, true);
+  else MK.calibration = { ...MK.calibration, ...f.calibration };
+  swapNotes?.();
   touched();
-  return MK.list.length;
+  return f.markups.length;
 }
 
 // ---------------------------------------------------------------- undo
 // One step back holds the markups the step changed (as they were) and the drawing order, not a copy of
 // every markup: a copy of everything per edit took tens of ms and megabytes at a few thousand markups.
 export interface UndoEntry {
+  /** Exchanges the live notes with the previous snapshot for a combined file import. */
+  swapNotes?: () => void;
   /** every id, in drawing order, as it was */
   order: string[];
   /** the markups that differ from now, as they were (also those that have since been deleted) */
@@ -310,6 +340,10 @@ function restore(e: UndoEntry): UndoEntry {
   const was = new Set(e.order);
   // the way back: what this step is about to replace or remove
   const back: UndoEntry = { order: orderNow(), items: new Map(), cal: MK.calibration };
+  if (e.swapNotes) {
+    back.swapNotes = e.swapNotes;
+    e.swapNotes();
+  }
   for (const id of e.items.keys()) {
     const m = cur.get(id);
     if (m) back.items.set(id, m);
@@ -419,12 +453,15 @@ export function sheetAt(level: string, p: Pt): SheetInfo | undefined {
   return act.find(inside) ?? act[0] ?? all.find(inside) ?? all[0];
 }
 
+function statedScale(sh: SheetInfo): number | undefined {
+  return sh.drawingScale ?? S.project.sets.find((s) => s.id === sh.set)?.scale;
+}
+
 /** mm on site per stack px for a sheet (its stated scale or calibration, over its alignment scale). */
 export function mmPerStackPx(sheetId: string | undefined): number {
   const sh = sheetById(sheetId ?? null);
   if (!sh) return 0;
-  const set = S.project.sets.find((s) => s.id === sh.set);
-  const perSheetPx = mmPerSheetPx(S.project.dpi, set?.scale, MK.calibration[sh.id]);
+  const perSheetPx = mmPerSheetPx(S.project.dpi, statedScale(sh), MK.calibration[sh.id]);
   return perSheetPx / (getAlign(sh.id).scale || 1);
 }
 
@@ -436,10 +473,10 @@ export function measureLabel(m: Markup): string | undefined {
 export function scaleText(sheetId: string | undefined): string {
   const sh = sheetById(sheetId ?? null);
   if (!sh) return '';
-  const set = S.project.sets.find((s) => s.id === sh.set);
+  const scale = statedScale(sh);
   const cal = MK.calibration[sh.id];
   if (cal) return `cal. 1:${((cal * S.project.dpi) / 25.4).toFixed(1)}`;
-  return set?.scale ? `1:${set.scale}` : 'no scale';
+  return scale ? `1:${scale}` : 'no scale';
 }
 
 // ---------------------------------------------------------------- visibility
@@ -702,6 +739,7 @@ export function paste(): number {
     m.replies = [];
     m.state = 'None';
     delete m.issue;
+    delete m.pdfName;
     delete m.exported;
     delete m.missing;
     delete m.origin;

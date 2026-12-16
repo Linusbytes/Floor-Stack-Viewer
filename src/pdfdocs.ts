@@ -40,31 +40,55 @@ let KEEP = 8;
 export function pdfKeep(n: number): void {
   KEEP = Math.max(8, Math.min(16, Math.round(n)));
 }
-const docs = new Map<string, { doc: Promise<PdfDoc>; used: number }>();
-let tick = 0;
-
-/** The parsed document at `url` (absolute), opened once and kept while recently used. */
-export function pdfDoc(url: string): Promise<PdfDoc> {
-  let d = docs.get(url);
-  if (!d) {
-    const doc = pdfjs().then((l) => l.getDocument({ url, verbosity: 0 }).promise);
-    d = { doc, used: 0 };
-    docs.set(url, d);
-    doc.catch(() => docs.delete(url)); // a failed open is retried next time
-  }
-  d.used = ++tick;
-  if (docs.size > KEEP) {
-    const old = [...docs.entries()].sort((a, b) => a[1].used - b[1].used)[0];
-    docs.delete(old[0]);
-    warmed.delete(old[0]);
-    void old[1].doc.then((x) => x.destroy()).catch(() => {});
-  }
-  return d.doc;
+interface DocumentEntry {
+  doc: Promise<PdfDoc>;
+  readers: number;
 }
 
-/** The parsed document at url if the plan has it open already (nothing is opened or thrown out for the asking). */
-export function pdfDocIfOpen(url: string): Promise<PdfDoc> | null {
-  return docs.get(url)?.doc ?? null;
+const docs = new Map<string, DocumentEntry>();
+
+function trimDocs(): void {
+  for (const [url, entry] of docs) {
+    if (docs.size <= KEEP) break;
+    if (entry.readers) continue;
+    docs.delete(url);
+    for (const key of warmed) if (key.startsWith(url + '#')) warmed.delete(key);
+    void entry.doc.then((d) => d.destroy()).catch(() => {});
+  }
+}
+
+/** Protect loading and active documents from LRU eviction until the last consumer finishes. */
+export function acquirePdf(url: string) {
+  let entry = docs.get(url);
+  if (!entry) {
+    const doc = pdfjs().then((l) => l.getDocument({ url, verbosity: 0 }).promise);
+    entry = { doc, readers: 0 };
+    doc.catch(() => { if (docs.get(url) === entry) docs.delete(url); });
+  }
+  docs.delete(url);
+  docs.set(url, entry);
+  entry.readers++;
+  trimDocs();
+  let released = false;
+  return { doc: entry.doc, release() {
+    if (released) return;
+    released = true;
+    entry.readers--;
+    trimDocs();
+  } };
+}
+
+export async function withPdf<T>(url: string, read: (doc: PdfDoc) => Promise<T>): Promise<T> {
+  const lease = acquirePdf(url);
+  try {
+    return await read(await lease.doc);
+  } finally {
+    lease.release();
+  }
+}
+
+export function pdfOpen(url: string): boolean {
+  return docs.has(url);
 }
 
 export function sheetPdfUrl(base: string, sheet: SheetInfo): string {
@@ -132,8 +156,9 @@ async function pump(): Promise<void> {
       if (!w) break; // the list was replaced by an empty one while this loop waited for a quiet moment
       const key = w.url + '#' + w.page;
       if (warmed.has(key)) continue;
+      const lease = acquirePdf(w.url);
       try {
-        const doc = await pdfDoc(w.url);
+        const doc = await lease.doc;
         const page = await doc.getPage(w.page);
         const canvas = document.createElement('canvas');
         canvas.width = canvas.height = 1;
@@ -143,6 +168,8 @@ async function pump(): Promise<void> {
         warmed.add(key);
       } catch {
         /* not available: the sharp pass opens it when needed */
+      } finally {
+        lease.release();
       }
     }
   } finally {

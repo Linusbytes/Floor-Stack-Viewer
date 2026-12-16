@@ -28,7 +28,13 @@ export async function discardDrawings(ids: string[], what: string): Promise<void
   }
   const n = ids.length;
   if (!confirm(`Discard ${n === 1 ? 'this drawing' : `these ${n} drawings`} (${what})?\n\nThey are removed from this browser. The files on your computer are not touched.`)) return;
-  const done = await removeLocalSheets(ids);
+  let done: number;
+  try {
+    done = await removeLocalSheets(ids);
+  } catch (err) {
+    alert('Drawings could not be discarded. ' + (err instanceof Error ? err.message : String(err)));
+    return;
+  }
   picked.clear();
   if (!S.project.sheets.length) {
     location.reload(); // nothing left to show: the start screen

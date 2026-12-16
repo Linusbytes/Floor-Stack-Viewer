@@ -110,6 +110,7 @@ export const S = {
   settings: null as unknown as Settings,
   focus: 0,
   focusPos: 0,
+  capturingIssue: false,
   anim: null as null | { from: number; to: number; start: number },
   view: { zoom: 1, x: 0, y: 0 },
   mode: 'view' as Mode,
@@ -185,11 +186,13 @@ export const store = {
       return null;
     }
   },
-  set(name: string, value: unknown): void {
+  set(name: string, value: unknown): boolean {
     try {
       localStorage.setItem(lsKey(name), JSON.stringify(value));
+      return true;
     } catch {
-      /* storage full or blocked: the session still works */
+      if (typeof window !== 'undefined' && name !== 'settings') toast(`Could not keep ${name} in this browser. Save a file before leaving.`);
+      return false;
     }
   },
   remove(name: string): void {
@@ -202,13 +205,16 @@ export const store = {
 };
 
 let saveTimer = 0;
+export function flushSettings(): void {
+  clearTimeout(saveTimer);
+  if (S.capturingIssue) return;
+  S.settings.focus = S.focus;
+  S.settings.view = { ...S.view };
+  store.set('settings', S.settings);
+}
 export function saveSettings(): void {
   clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => {
-    S.settings.focus = S.focus;
-    S.settings.view = { ...S.view };
-    store.set('settings', S.settings);
-  }, 250);
+  saveTimer = window.setTimeout(flushSettings, 250);
 }
 
 // ---------------------------------------------------------------- colours
@@ -567,6 +573,8 @@ export function alignmentForExport(): AlignmentFile {
 }
 
 // ---------------------------------------------------------------- risers
+const coordinate = (s: string) => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s.trim()) ? Number(s) : NaN;
+
 export function rebuildRisers(): void {
   const reg = S.register;
   const risers: Riser[] = [];
@@ -575,8 +583,8 @@ export function rebuildRisers(): void {
   let bad = 0;
   for (const row of reg.rows) {
     const level = levelIndex(reg.get(row, 'level'));
-    const x = parseFloat(reg.get(row, 'x'));
-    const y = parseFloat(reg.get(row, 'y'));
+    const x = coordinate(reg.get(row, 'x'));
+    const y = coordinate(reg.get(row, 'y'));
     if (level < 0 || !Number.isFinite(x) || !Number.isFinite(y)) bad++;
     const r: Riser = {
       key: row.key,
@@ -604,7 +612,7 @@ export function rebuildRisers(): void {
       if (m.level < 0) continue;
       if (!st.byLevel.has(m.level)) st.byLevel.set(m.level, []);
       st.byLevel.get(m.level)!.push(m);
-      if (m.include) present.add(m.level);
+      if (m.include && Number.isFinite(m.x) && Number.isFinite(m.y)) present.add(m.level);
     }
     const lv = [...present];
     st.min = lv.length ? Math.min(...lv) : -1;

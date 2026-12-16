@@ -9,7 +9,7 @@ import type { SheetInfo } from '../types.ts';
 import { el } from './commentsUi.ts';
 import type { Markup } from './model.ts';
 import { pinsForExport } from './pins.ts';
-import { MK, markupFileText, measureLabel, mmPerStackPx, openMarkupFile, pushUndo, touched } from './store.ts';
+import { MK, measureLabel, mmPerStackPx, openMarkupFile, pushUndo, touched } from './store.ts';
 
 type PdfIo = typeof import('./pdfio.ts');
 type Xfdf = typeof import('./xfdf.ts');
@@ -29,40 +29,25 @@ async function sheetBytes(sh: SheetInfo): Promise<Uint8Array> {
 }
 
 function ctxOf(sh: SheetInfo) {
-  return { id: sh.id, level: sh.level, dpi: S.project.dpi, align: alignMat(sh.id), fileName: sh.source, mmPerStackPx: mmPerStackPx(sh.id) };
+  return { id: sh.id, page: sh.page ?? 1, level: sh.level, dpi: S.project.dpi, align: alignMat(sh.id), fileName: sh.source, mmPerStackPx: mmPerStackPx(sh.id) };
 }
 
-const base = (name: string) => name.replace(/\.[^.]+$/, '');
+const sourceName = (name: string) => name.replace(/#\d+$/, '');
+const base = (name: string) => sourceName(name).replace(/\.[^.]+$/, '');
 
-/** Saves several files: into a folder the user picks when the browser allows it, otherwise as downloads. */
-async function saveMany(files: { name: string; data: BlobPart; mime: string }[]): Promise<void> {
-  if (files.length === 1) return A.saveFile(files[0].name, files[0].data, files[0].mime);
-  const pick = (window as any).showDirectoryPicker;
-  if (pick) {
-    try {
-      const dir = await pick({ mode: 'readwrite' });
-      for (const f of files) {
-        const h = await dir.getFileHandle(f.name, { create: true });
-        const w = await h.createWritable();
-        await w.write(new Blob([f.data], { type: f.mime }));
-        await w.close();
-      }
-      toast(`Saved ${files.length} files to ${dir.name}`);
-      return;
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return;
-    }
-  }
-  for (const f of files) await A.saveFile(f.name, f.data, f.mime);
+export function exportStem(sh: SheetInfo, sheets: SheetInfo[]): string {
+  const stem = base(sh.source);
+  const duplicate = sheets.some((s) => s !== sh && base(s.source).toLowerCase() === stem.toLowerCase());
+  return duplicate || (sh.page ?? 1) !== 1 ? `${stem}__p${sh.page ?? 1}__${sh.id}` : stem;
 }
 
 export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Promise<void> {
   if (kind === 'json') {
     // the pinned comments and bookmarks (notes) go in the same file, so one Save keeps everything drawn
-    const file = JSON.parse(markupFileText());
+    const file = { version: 1, project: S.project.name, units: `px at ${S.project.dpi} dpi (stack)`, markups: MK.list, calibration: MK.calibration };
     const notes = notesForFile();
-    if (notes.bookmarks.length || notes.comments.length) file.notes = notes;
-    return A.saveFile('markups.json', JSON.stringify(file, null, 1) + '\n', 'application/json');
+    const data = notes.bookmarks.length || notes.comments.length ? { ...file, notes } : file;
+    return A.saveFile('markups.json', JSON.stringify(data, null, 1) + '\n', 'application/json');
   }
   const bySheet = new Map<string, Markup[]>();
   // pinned comments go with the markups (sticky notes; callouts in a flattened copy), so one export carries every edit
@@ -81,39 +66,53 @@ export async function exportMarkups(kind: 'pdf' | 'xfdf' | 'flat' | 'json'): Pro
   for (const id of [...bySheet.keys()]) if (!chosen.includes(id)) bySheet.delete(id);
   if (!bySheet.size) return;
   toast(`Exporting ${bySheet.size} sheet${bySheet.size > 1 ? 's' : ''}…`);
-  // the sheet files download together (the browser limits how many at once) while each is written in turn
-  const loading = new Map<string, Promise<Uint8Array>>();
-  for (const id of bySheet.keys()) {
-    const sh = sheetById(id);
-    if (!sh?.pdf) continue;
-    const p = sheetBytes(sh);
-    p.catch(() => {}); // reported where it is awaited
-    loading.set(id, p);
-  }
-  const [pdfio, xfdf] = await lib();
-  const files: { name: string; data: BlobPart; mime: string }[] = [];
+  const sheets = S.project.sheets.filter((s) => bySheet.has(s.id) && s.pdf);
+  const suffix = kind === 'xfdf' ? '.xfdf' : kind === 'flat' ? '_flattened.pdf' : '_comments.pdf';
+  const names = sheets.map((s) => exportStem(s, S.project.sheets).replace(/[\\/:*?"<>|]/g, '_') + suffix);
+  if (new Set(names.map((s) => s.toLowerCase())).size !== names.length) return toast('Duplicate output names. Export these sheets individually.');
+  const mime = kind === 'xfdf' ? 'application/vnd.adobe.xfdf' : 'application/pdf';
   try {
-    for (const [id, ms] of bySheet) {
-      const sh = sheetById(id);
-      if (!sh?.pdf) continue;
-      const bytes = await loading.get(id)!;
+    const picker = (window as any).showDirectoryPicker;
+    const dir = sheets.length > 1 && picker ? await picker({ mode: 'readwrite' }) : null;
+    const [pdfio, xfdf] = await lib();
+    // Group pages so only one input and one output buffer need to be retained.
+    let source: string | undefined, bytes: Uint8Array | undefined;
+    const order = sheets.map((sh, i) => ({ sh, name: names[i] })).sort((a, b) => a.sh.pdf!.localeCompare(b.sh.pdf!));
+    for (const { sh, name } of order) {
+      if (source !== sh.pdf || !bytes) {
+        bytes = await sheetBytes(sh);
+        source = sh.pdf;
+      }
       const ctx = ctxOf(sh);
-      if (kind === 'xfdf') {
-        const geom = await pdfio.pageGeomOf(bytes, sh.page ?? 1);
-        files.push({ name: `${base(sh.source)}.xfdf`, data: xfdf.writeXfdf(ctx, geom, ms, sh.source, measureLabel), mime: 'application/vnd.adobe.xfdf' });
+      const ms = bySheet.get(sh.id)!;
+      const data = kind === 'xfdf'
+        ? xfdf.writeXfdf(ctx, await pdfio.pageGeomOf(bytes, ctx.page), ms, sourceName(sh.source), measureLabel)
+        : await pdfio.exportAnnotatedPdf(bytes, ctx, ms, { flatten: kind === 'flat', label: measureLabel, page: ctx.page }) as BlobPart;
+      if (dir) {
+        const h = await dir.getFileHandle(name, { create: true });
+        const w = await h.createWritable();
+        try {
+          await w.write(new Blob([data], { type: mime }));
+          await w.close();
+        } catch (err) {
+          await w.abort().catch(() => {});
+          throw err;
+        }
       } else {
-        const out = await pdfio.exportAnnotatedPdf(bytes, ctx, ms, { flatten: kind === 'flat', label: measureLabel, page: sh.page ?? 1 });
-        files.push({ name: `${base(sh.source)}${kind === 'flat' ? '_flattened' : '_comments'}.pdf`, data: out as BlobPart, mime: 'application/pdf' });
+        const result = await A.saveWithResult(name, data, mime);
+        if (result === 'cancelled') return;
+        if (result === 'requested') continue;
+      }
+      if (kind !== 'flat') {
+        // remember where each markup went, so a later import can tell a deletion from "never exported" (pins are not markups)
+        const kept = ms.filter((m) => !fromPins.has(m.id));
+        for (const m of kept) m.exported = [...new Set([...(m.exported ?? []), sh.id])];
+        if (kept.length) touched(kept.map((m) => m.id));
       }
     }
-    await saveMany(files);
-    if (kind !== 'flat') {
-      // remember where each markup went, so a later import can tell a deletion from "never exported"
-      for (const [id, ms] of bySheet) for (const m of ms) if (!fromPins.has(m.id)) m.exported = [...new Set([...(m.exported ?? []), id])];
-      MK.dirty = true;
-      touched();
-    }
+    if (dir) toast(`Saved ${sheets.length} files to ${dir.name}`);
   } catch (err: any) {
+    if (err?.name === 'AbortError') return;
     console.error(err);
     toast(`Export failed: ${err?.message ?? err}`);
   }
@@ -175,23 +174,29 @@ function pickFiles(accept: string): Promise<File[]> {
     input.accept = accept;
     input.multiple = true;
     input.onchange = () => resolve([...(input.files ?? [])]);
+    input.oncancel = () => resolve([]);
     input.click();
   });
 }
 
 /** The sheet a file belongs to: its name contains a sheet id or the sheet's PDF name. */
-export function sheetForName(name: string, hint?: string): SheetInfo | undefined {
-  const n = (hint ? `${hint} ` : '') + name;
-  const up = n.toUpperCase();
-  return (
-    S.project.sheets.find((s) => up.includes(base(s.source).toUpperCase())) ??
-    [...S.project.sheets].sort((a, b) => b.id.length - a.id.length).find((s) => up.includes(s.id.toUpperCase()))
-  );
+export function sheetForName(name: string, hint?: string, page?: number): SheetInfo | undefined {
+  const candidates = S.project.sheets.filter((s) => s.pdf && (page == null || (s.page ?? 1) === page));
+  const stem = base(name).replace(/_(comments|flattened)$/i, '').toUpperCase();
+  const exact = candidates.filter((s) => exportStem(s, S.project.sheets).toUpperCase() === stem);
+  if (exact.length === 1) return exact[0];
+  const up = ((hint ?? '') + ' ' + name).toUpperCase();
+  const matches = candidates.filter((s) => up.includes(base(s.source).toUpperCase()));
+  if (matches.length) return matches.length === 1 ? matches[0] : undefined;
+  const byId = candidates.filter((s) => up.includes(s.id.toUpperCase()));
+  return byId.length === 1 ? byId[0] : undefined;
 }
 
-function chooseSheet(file: string): Promise<SheetInfo | null> {
+function chooseSheet(file: string, page?: number): Promise<SheetInfo | null> {
+  const candidates = S.project.sheets.filter((s) => s.pdf && (page == null || (s.page ?? 1) === page));
+  if (!candidates.length) throw new Error('No matching PDF page in this stack');
   return new Promise((resolve) => {
-    const sel = el('select', null, ...S.project.sheets.map((s) => el('option', { value: s.id, selected: sheetsOnFocus().includes(s.id) }, `${s.level} · ${s.source}`)));
+    const sel = el('select', null, ...candidates.map((s) => el('option', { value: s.id, selected: sheetsOnFocus().includes(s.id) }, `${s.level} · ${s.source} · p${s.page ?? 1} · ${s.id}`)));
     popover(el('div', null, fileTitle(file), el('div', { class: 'dim' }, 'Which sheet do these comments belong to?')), [sel], (ok) => resolve(ok ? sheetById(sel.value) ?? null : null), 'Import', 'import');
   });
 }
@@ -298,6 +303,7 @@ export async function importMarkups(files?: File[]): Promise<void> {
   void lib().catch(() => {}); // the PDF reader loads while the files are being picked
   files ??= await pickFiles('.pdf,.xfdf,.json');
   if (!files.length) return;
+  if (files.filter((f) => /\.json$/i.test(f.name)).length > 1) return toast('Open one JSON review at a time to avoid replacing earlier imports.');
   for (const file of files) {
     try {
       if (/\.json$/i.test(file.name)) {
@@ -305,45 +311,47 @@ export async function importMarkups(files?: File[]): Promise<void> {
         const j = JSON.parse(text);
         const hasMarkups = Array.isArray(j?.markups) && j.markups.length > 0;
         const notes = parseNotes(text, `px at ${S.project.dpi} dpi`);
-        const hasNotes = notes.bookmarks.length + notes.comments.length > 0;
-        // an empty list of markups does not wipe the markups already here
-        if (!hasMarkups && !hasNotes) {
-          toast(`${file.name} has no markups or comments: nothing changed`);
+        const hasNotes = !!(notes.bookmarks.length + notes.comments.length);
+        const raw = j.notes ?? j;
+        if (['bookmarks', 'comments'].some((k) => raw[k] != null && (!Array.isArray(raw[k]) || raw[k].length !== notes[k as 'comments' | 'bookmarks'].length)))
+          throw new Error('Invalid bookmark or comment records');
+        if (!hasMarkups && !hasNotes && !Object.keys(j.calibration ?? {}).length) {
+          toast(`${file.name} contains no review data. Nothing changed.`);
           continue;
         }
-        const said: string[] = [];
-        if (hasMarkups) said.push(`${openMarkupFile(text)} markups`);
-        if (hasNotes) {
-          adoptNotesFile(notes);
-          said.push(`${notes.comments.length} comments` + (notes.bookmarks.length ? ` and ${notes.bookmarks.length} bookmarks` : ''));
-        }
-        toast(`Loaded ${said.join(' and ')} from ${file.name}`);
+        const other = (j.project && j.project !== S.project.name) || (j.units && !j.units.startsWith(`px at ${S.project.dpi} dpi`));
+        const replacing = (hasMarkups && (MK.list.length || Object.keys(MK.calibration).length)) ||
+          (hasNotes && (notesForFile().bookmarks.length || notesForFile().comments.length));
+        if ((other || replacing) && !confirm((other ? 'The project or units differ. ' : '') +
+            `Load ${file.name} and replace the corresponding review data? You can undo this import.`)) continue;
+        let next = notes;
+        const count = openMarkupFile(text, hasNotes ? () => {
+          const previous = { ...next, ...notesForFile() };
+          adoptNotesFile(next);
+          next = previous;
+        } : undefined);
+        toast(`Loaded ${count} markups, ${notes.comments.length} comments and ${notes.bookmarks.length} bookmarks from ${file.name}`);
         continue;
       }
       const [pdfio, xfdf] = await lib();
-      let hint: string | undefined;
-      let text = '';
-      if (/\.xfdf$/i.test(file.name)) {
-        text = await file.text();
-        hint = /<f\s+href="([^"]*)"/i.exec(text)?.[1];
+      const text = /\.xfdf$/i.test(file.name) ? await file.text() : '';
+      const source = text ? xfdf.xfdfSource(text) : { href: undefined, pages: [undefined] };
+      for (const page of source.pages) {
+        const sheet = sheetForName(file.name, source.href, page) ?? (await chooseSheet(file.name, page));
+        if (!sheet) continue;
+        const ctx = ctxOf(sheet);
+        const found = text
+          ? xfdf.readXfdf(text, ctx, await pdfio.pageGeomOf(await sheetBytes(sheet), ctx.page))
+          : (await pdfio.readPdfAnnotations(new Uint8Array(await file.arrayBuffer()), ctx, ctx.page)).annots;
+        const chosen = await chooseAuthors(file.name, sheet, found);
+        if (!chosen?.length) continue;
+        const complete = chosen.length === found.filter((f) => f.markup && !f.isReplyOrState).length;
+        const r = pdfio.mergeImport(MK.list, chosen, complete ? [sheet.id] : [], file.name);
+        pushUndo();
+        MK.list = r.markups;
+        touched();
+        toast(`${file.name} · ${r.added} new · ${r.updated} updated · ${r.unchanged} unchanged` + (r.missing ? ` · ${r.missing} missing (flagged, not deleted)` : ''));
       }
-      const sheet = sheetForName(file.name, hint) ?? (await chooseSheet(file.name));
-      if (!sheet) continue;
-      const ctx = ctxOf(sheet);
-      let found: Found[];
-      if (text) {
-        const geom = await pdfio.pageGeomOf(await sheetBytes(sheet), sheet.page ?? 1);
-        found = xfdf.readXfdf(text, ctx, geom);
-      } else {
-        found = (await pdfio.readPdfAnnotations(new Uint8Array(await file.arrayBuffer()), ctx, sheet.page ?? 1)).annots;
-      }
-      const chosen = await chooseAuthors(file.name, sheet, found);
-      if (!chosen) continue;
-      pushUndo();
-      const r = pdfio.mergeImport(MK.list, chosen, [sheet.id], file.name);
-      MK.list = r.markups;
-      touched();
-      toast(`${file.name}: ${r.added} new · ${r.updated} updated · ${r.unchanged} unchanged` + (r.missing ? ` · ${r.missing} missing (flagged, not deleted)` : ''));
     } catch (err: any) {
       console.error(err);
       toast(`Could not import ${file.name}: ${err?.message ?? err}`);

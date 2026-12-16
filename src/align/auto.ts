@@ -21,7 +21,7 @@ let seq = 0;
 const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 const inWorker = new Map<string, SheetLinework>();
 /** pictures handed to the worker: picture px per sheet px */
-const picIn = new Map<string, number>();
+const picIn = new Map<string, { sheet: SheetInfo; scale: number }>();
 
 function call<T>(msg: Record<string, unknown>, transfer: Transferable[] = []): Promise<T> {
   if (!worker) {
@@ -120,7 +120,7 @@ const PIC_PX = 2048;
 /** Hands a sheet's picture to the worker (once); returns picture px per sheet px. */
 async function picture(sheet: SheetInfo): Promise<number> {
   const had = picIn.get(sheet.id);
-  if (had) return had;
+  if (had?.sheet === sheet) return had.scale;
   const img = await previewImage(sheet);
   const f = Math.min(1, PIC_PX / Math.max(img.naturalWidth, img.naturalHeight));
   const w = Math.max(1, Math.round(img.naturalWidth * f));
@@ -137,7 +137,7 @@ async function picture(sheet: SheetInfo): Promise<number> {
   cv.width = cv.height = 0;
   await call({ kind: 'pic', sheet: sheet.id, rgba: px, w, h }, [px.buffer]);
   const s = w / sheet.width;
-  picIn.set(sheet.id, s);
+  picIn.set(sheet.id, { sheet, scale: s });
   return s;
 }
 
@@ -167,15 +167,22 @@ function locked(sheet: SheetInfo): boolean {
   return !!levelSettings(S.levels.indexOf(sheet.level))?.locked;
 }
 
+const tentative = (s: SheetInfo) => S.alignment.sheets[s.id]?.auto?.method?.endsWith('-check');
+const unchanged = (s: SheetInfo, original: string) =>
+  sheetById(s.id) === s && !locked(s) && JSON.stringify(getAlign(s.id)) === original;
+
 const thin = async (s: SheetInfo): Promise<boolean> => (await sheetLinework(S.base, S.project.dpi, s)).segs.length < 4 * 30;
 
 /** picTargets: the sheets to try as pictures when the linework gives nothing (none: linework only). */
-async function alignOne(sheet: SheetInfo, targets: SheetInfo[], picTargets: SheetInfo[]): Promise<AlignReport> {
+async function alignOne(sheet: SheetInfo, targets: SheetInfo[], picTargets: SheetInfo[], original: string): Promise<AlignReport> {
+  const valid = (target: SheetInfo) => unchanged(sheet, original) && sheetById(target.id) === target;
+  const changed = { id: sheet.id, ok: false, method: '', why: 'sheet or alignment changed during matching' };
   let why = 'no matching linework found';
   let vecUnsure: { r: PairResult; target: SheetInfo } | null = null;
   for (const target of targets) {
     try {
       const r = await byLinework(sheet, target);
+      if (!valid(target)) return changed;
       if (r?.confident) {
         setAlignAuto(sheet.id, fromRel(target, r.T), { method: r.method, lines: r.lines, nextBest: r.nextBest, spreadPx: r.spreadPx, against: target.id });
         return { id: sheet.id, ok: true, method: 'linework', against: target.id, lines: r.lines };
@@ -189,6 +196,7 @@ async function alignOne(sheet: SheetInfo, targets: SheetInfo[], picTargets: Shee
   // the linework fits somewhere, if not beyond doubt: placed there, to be looked over (finer than any picture)
   if (vecUnsure) {
     const { r, target } = vecUnsure;
+    if (!valid(target)) return changed;
     setAlignAuto(sheet.id, fromRel(target, r.T), { method: 'vector-check', lines: r.lines, nextBest: r.nextBest, spreadPx: r.spreadPx, against: target.id });
     return { id: sheet.id, ok: true, check: true, method: 'linework', against: target.id, lines: r.lines };
   }
@@ -197,6 +205,7 @@ async function alignOne(sheet: SheetInfo, targets: SheetInfo[], picTargets: Shee
   for (const target of picTargets) {
     try {
       const f = await byPicture(sheet, target);
+      if (!valid(target)) return changed;
       if (!f) continue;
       const al = fromRel(target, similarity(f.k, f.deg, f.tx, f.ty));
       if (trusted(f)) {
@@ -212,6 +221,7 @@ async function alignOne(sheet: SheetInfo, targets: SheetInfo[], picTargets: Shee
   }
   if (unsure) {
     const { al, f, target } = unsure;
+    if (!valid(target)) return changed;
     setAlignAuto(sheet.id, al, { method: 'image-check', lines: Math.round(f.agree), nextBest: Math.round(f.rival * f.agree), spreadPx: Number(f.rms.toFixed(2)), against: target.id });
     return { id: sheet.id, ok: true, check: true, method: 'picture', against: target.id, lines: Math.round(f.agree) };
   }
@@ -241,6 +251,7 @@ export async function autoAlign(ids: string[], say = true, opts: AlignOpts = {})
   const reports: AlignReport[] = [];
   const solved: SheetInfo[] = [];
   const pending = new Set(todo.map((s) => s.id));
+  const initial = new Map(todo.map((s) => [s, JSON.stringify(getAlign(s.id))]));
   pushAlignUndo();
   try {
     let done = 0;
@@ -250,19 +261,20 @@ export async function autoAlign(ids: string[], say = true, opts: AlignOpts = {})
         S.alignBusy = `${++done > todo.length ? todo.length : done} / ${todo.length}`;
         emit('align', 'status');
         // pass 0: the reference only. pass 1 (what is left): sheets known to be right, its own level first
-        const others = [...solved, ...S.project.sheets.filter((s) => !pending.has(s.id) && s.id !== ref.id && s.id !== sheet.id && (S.alignment.sheets[s.id]?.auto || solved.includes(s)))];
+        const others = uniqSheets([...solved, ...S.project.sheets.filter((s) => !pending.has(s.id) && s.id !== ref.id && s.id !== sheet.id && S.alignment.sheets[s.id]?.auto)])
+          .filter((s) => !tentative(s) && sheetById(s.id) === s);
         const targets = pass === 0 ? [ref] : uniqSheets([...others.filter((s) => s.level === sheet.level), ...others]).slice(0, 3);
         if (!targets.length) continue;
         // as pictures: a scan first against a placed sheet of its own level (most in common), then the reference;
         // a CAD sheet only once its linework has matched nothing
         const isPic = await thin(sheet).catch(() => true);
         const placed = (s: SheetInfo) => s.id === root || s.id === ref.id || (!pending.has(s.id) && !!S.alignment.sheets[s.id] && (!!S.alignment.sheets[s.id].auto || JSON.stringify([S.alignment.sheets[s.id].scale, S.alignment.sheets[s.id].rotation, S.alignment.sheets[s.id].tx, S.alignment.sheets[s.id].ty]) !== '[1,0,0,0]'));
-        const mates = opts.against ? [] : S.project.sheets.filter((s) => s.level === sheet.level && s.id !== sheet.id && placed(s));
+        const mates = opts.against ? [] : S.project.sheets.filter((s) => s.level === sheet.level && s.id !== sheet.id && !tentative(s) && placed(s));
         const picTargets = pass === 0 ? (isPic ? uniqSheets([...mates, ref]).slice(0, 2) : []) : targets.slice(0, 2);
-        const rep = await alignOne(sheet, isPic ? [] : targets, picTargets);
+        const rep = await alignOne(sheet, isPic ? [] : targets, picTargets, initial.get(sheet)!);
         if (rep.ok) {
           pending.delete(sheet.id);
-          solved.push(sheet);
+          if (!rep.check) solved.push(sheet);
           reports.push(rep);
           emit('render', 'align');
         } else if (pass === 1) reports.push(rep);
@@ -321,6 +333,9 @@ export async function snapAlign(id: string, radiusPx = 150): Promise<boolean> {
   }
   if (running) return false;
   running = true;
+  const original = JSON.stringify(getAlign(sheet.id));
+  const targetAlign = JSON.stringify(getAlign(target.id));
+  const valid = () => unchanged(sheet, original) && sheetById(target.id) === target && JSON.stringify(getAlign(target.id)) === targetAlign;
   S.alignBusy = 'snap';
   emit('align', 'status');
   try {
@@ -345,6 +360,7 @@ export async function snapAlign(id: string, radiusPx = 150): Promise<boolean> {
       // the exact offset is not borne out by the line ends (or there is none): from where the sheet lies now
       if (!r?.confident) r = await call<SimResult | null>({ kind: 'refine', a: sheet.id, b: target.id, T: rel, tol: Math.min(radiusPx, 60) });
       if (r?.confident || exact) {
+        if (!valid()) return false;
         pushAlignUndo();
         const before = getAlign(sheet.id);
         const al = r?.confident ? fromRel(target, r.T) : compose(target, exact!.k, exact!.rot, exact!.tx, exact!.ty);
@@ -368,6 +384,7 @@ export async function snapAlign(id: string, radiusPx = 150): Promise<boolean> {
         return false;
       }
       const back = mul([1 / sb, 0, 0, 1 / sb, 0, 0], mul(r.T, [sa, 0, 0, sa, 0, 0]));
+      if (!valid()) return false;
       pushAlignUndo();
       const before = getAlign(sheet.id);
       const al = fromRel(target, back);

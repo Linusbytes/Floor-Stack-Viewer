@@ -1,7 +1,7 @@
 // The stroked straight lines of a sheet's PDF page, in sheet px, with their stroke colours and the
 // page's text. Read once per sheet (pdf.js parses in its worker; the walk below runs in slices so the
 // plan keeps drawing) and shared by snapping (markup/snap.ts) and auto-alignment (align/auto.ts).
-import { pdfDoc, pdfjs, sheetPdfUrl } from '../pdfdocs.ts';
+import { withPdf, pdfjs, sheetPdfUrl } from '../pdfdocs.ts';
 import type { SheetInfo } from '../types.ts';
 import type { Linework } from './match.ts';
 import type { Labels } from './similar.ts';
@@ -69,10 +69,12 @@ async function read(base: string, dpi: number, sheet: SheetInfo): Promise<SheetL
   const unit = dpi / 72;
   if (!sheet.pdf || sheet.local === 'image') return { segs: new Float64Array(0), colorIdx: new Uint16Array(0), colors: [], unit, texts: [], labels: { strs: [], xy: new Float64Array(0) } };
   const L = await pdfjs();
-  const doc = await pdfDoc(sheetPdfUrl(base, sheet)); // shared with the sharp pass: no second download or parse
-  const page = await doc.getPage(sheet.page ?? 1);
-  const vp = page.getViewport({ scale: unit });
-  const [ops, tc] = await Promise.all([page.getOperatorList(), page.getTextContent().catch(() => ({ items: [] as any[] }))]);
+  const { vp, ops, tc } = await withPdf(sheetPdfUrl(base, sheet), async (doc) => {
+    const page = await doc.getPage(sheet.page ?? 1);
+    const vp = page.getViewport({ scale: unit });
+    const [ops, tc] = await Promise.all([page.getOperatorList(), page.getTextContent().catch(() => ({ items: [] as any[] }))]);
+    return { vp, ops, tc };
+  });
   const O = L.OPS as Record<string, number>;
   const strokeOps = new Set([O.stroke, O.closeStroke, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]);
   const clearOps = new Set([O.fill, O.eoFill, O.endPath]);

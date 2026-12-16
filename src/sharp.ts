@@ -10,7 +10,7 @@
 import type { Mat } from './affine.ts';
 import { MEM_FLOOR, type GLSheets } from './glsheets.ts';
 import { lineWeightsUsed, thinLines } from './lineWeights.ts';
-import { pdfDoc, sheetPdfUrl } from './pdfdocs.ts';
+import { withPdf, sheetPdfUrl, type PdfDoc } from './pdfdocs.ts';
 import type { SheetInfo } from './types.ts';
 
 export interface SharpWant {
@@ -113,6 +113,7 @@ export class SharpPass {
   private W = 1;
   private H = 1;
   private failed = new Set<string>();
+  private retries = new Map<string, { count: number; timer: number }>();
   private opts: SharpOpts = {};
   /** a patch of the other line-weight kind is being prepared in idle time (not counted in `busy`) */
   priming = false;
@@ -173,6 +174,8 @@ export class SharpPass {
     this.cancel();
     this.gl.swapPatches(PATCH_BUDGET / 2);
     this.failed.clear();
+    for (const r of this.retries.values()) clearTimeout(r.timer);
+    this.retries.clear();
   }
 
   /** Stops the work for sheets that are no longer wanted soonest (the level changed); the rest carries on. */
@@ -237,6 +240,8 @@ export class SharpPass {
     for (const job of [...this.jobs.values()]) if (job.sheet.id === sheetId) this.drop(job);
     this.queue = this.queue.filter((w) => w.sheet.id !== sheetId);
     this.failed.delete(sheetId);
+    clearTimeout(this.retries.get(sheetId)?.timer);
+    this.retries.delete(sheetId);
     this.gl.dropPatch(sheetId);
     this.gl.dropShelfPatch(sheetId);
   }
@@ -308,7 +313,16 @@ export class SharpPass {
         .catch((err) => {
           if (!job.cancelled) {
             console.warn(`sharp pass failed for ${job.sheet.id}:`, err);
-            this.failed.add(job.sheet.id);
+            const id = job.sheet.id;
+            this.failed.add(id);
+            const count = (this.retries.get(id)?.count ?? 0) + 1;
+            if (count <= 3) {
+              const timer = window.setTimeout(() => {
+                this.failed.delete(id);
+                this.onReady();
+              }, 1000 * 2 ** (count - 1));
+              this.retries.set(id, { count, timer });
+            }
           }
         })
         .finally(() => {
@@ -333,6 +347,7 @@ export class SharpPass {
   }
 
   private done(job: Job, reg: Region, source: TexImageSource, ms: number): void {
+    this.retries.delete(job.sheet.id);
     if (!this.gl.setPatch(job.sheet.id, source, reg.x, reg.y, reg.w, reg.h, reg.scale, reg.pw, reg.ph, reg.grid)) {
       // the GPU had no room: it now keeps less and the next try is smaller; at the smallest, this sheet stays on its tiles
       if (this.gl.memScale <= MEM_FLOOR) this.failed.add(job.sheet.id);
@@ -344,7 +359,10 @@ export class SharpPass {
   }
 
   private async render(job: Job, reg: Region): Promise<HTMLCanvasElement | null> {
-    const doc = await pdfDoc(sheetPdfUrl(this.base, job.sheet));
+    return withPdf(sheetPdfUrl(this.base, job.sheet), (doc) => this.renderPage(doc, job, reg));
+  }
+
+  private async renderPage(doc: PdfDoc, job: Job, reg: Region): Promise<HTMLCanvasElement | null> {
     if (job.cancelled) return null;
     const page = await doc.getPage(job.sheet.page ?? 1);
     if (job.cancelled) return null;

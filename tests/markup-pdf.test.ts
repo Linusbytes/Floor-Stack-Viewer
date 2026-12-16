@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRef, PDFString } from 'pdf-lib';
 import { exportAnnotatedPdf, mergeImport, pageGeomOf, readPdfAnnotations, type SheetCtx } from '../src/markup/pdfio.ts';
-import { readXfdf, writeXfdf } from '../src/markup/xfdf.ts';
+import { readXfdf, writeXfdf, xfdfSource } from '../src/markup/xfdf.ts';
 import { flip, reorder, rotate } from '../src/markup/arrange.ts';
 import { MARKUP_TYPES, measureValue, newName, toolDefaults, type Markup, type MarkupType } from '../src/markup/model.ts';
 import type { Pt } from '../src/types.ts';
@@ -29,6 +29,30 @@ function mk(type: MarkupType, pts: Pt[], extra: Partial<Markup> = {}): Markup {
     state: 'None', replies: [], exported: ['ACMV03_01'], ...extra,
   };
 }
+
+test('XFDF uses the binder page, and ignores annotations on other pages', async () => {
+  const page = { ...sheet, page: 2 };
+  const geom = await pageGeomOf(src);
+  const xml = writeXfdf(page, geom, [mk('note', [[12, 34]])], 'binder.pdf');
+  assert.deepEqual(xfdfSource(xml), { href: 'binder.pdf', pages: [2] });
+  assert.equal(readXfdf(xml, sheet, geom).length, 0);
+  assert.equal(readXfdf(xml, page, geom).length, 1);
+});
+
+test('a repeated PDF name on another sheet has a stable independent identity', () => {
+  const a = mk('note', [[0, 0]]);
+  const b = { ...a, sheet: 'other', text: 'different page' };
+  const first = mergeImport([a], [b], ['other'], 'other.pdf');
+  assert.equal(first.added, 1);
+  assert.equal(first.markups[0], a);
+  assert.notEqual(first.markups[1].id, a.id);
+  assert.equal(first.markups[1].pdfName, b.id);
+  const again = mergeImport(first.markups, [{ ...b, text: 'updated' }], ['other'], 'other.pdf');
+  assert.equal(again.updated, 1);
+  assert.equal(again.markups[1].id, first.markups[1].id);
+  assert.equal(again.markups[0], a);
+  assert.equal(mergeImport(again.markups, [], [], 'partial.pdf').missing, 0);
+});
 
 // one of every type, laid out in a grid on the sheet (stack px)
 function allMarkups(): Markup[] {

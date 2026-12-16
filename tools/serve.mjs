@@ -1,6 +1,8 @@
 // Zero-dependency static server for the built viewer.
 // Serves dist/ and maps /project/* to public/project/ so tiles are not copied.
 // Usage: node tools/serve.mjs [--port 4173] [--host 127.0.0.1] [--open]
+//   --dist <path>  use a separate viewer build, e.g. a local preview
+//   --sample-only  do not expose the private /mine/ project
 //   --host 0.0.0.0 lets other machines on the network open the viewer (default: this machine only).
 //   --no-project   the viewer starts empty (bring your own drawings); public/project is then only the
 //                  tutorial's sample, at /sample/*. Without it the project opens at start, as before.
@@ -20,11 +22,11 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dist = path.join(root, 'dist');
 const project = path.join(root, 'public', 'project');
 const mine = path.join(root, 'public', 'mine'); // a private project on this computer only (git-ignored)
 const args = process.argv.slice(2);
 const arg = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const dist = arg('--dist') ? path.resolve(arg('--dist')) : path.join(root, 'dist');
 const port = Number(arg('--port')) || 4173;
 const host = arg('--host') || '127.0.0.1';
 const noProject = args.includes('--no-project');
@@ -52,6 +54,7 @@ const MIN_GZIP = 1024;
 const GZ_BUDGET = 64 * 1024 * 1024;
 const gz = new Map(); // file -> { tag, buf }
 let gzBytes = 0;
+const compressing = new Map();
 function gzipped(file, tag, done) {
   const hit = gz.get(file);
   if (hit && hit.tag === tag) {
@@ -60,11 +63,20 @@ function gzipped(file, tag, done) {
     done(null, hit.buf);
     return;
   }
+  const key = JSON.stringify([file, tag]);
+  const waiting = compressing.get(key);
+  if (waiting) return waiting.push(done);
+  compressing.set(key, [done]);
+  const finish = (err, buf) => {
+    const clients = compressing.get(key);
+    compressing.delete(key);
+    for (const client of clients) client(err, buf);
+  };
   fs.readFile(file, (err, data) => {
-    if (err) return done(err);
+    if (err) return finish(err);
     zlib.gzip(data, { level: 6 }, (e, buf) => {
-      if (e) return done(e);
-      if (hit) gzBytes -= hit.buf.length;
+      if (e) return finish(e);
+      gzBytes -= gz.get(file)?.buf.length ?? 0;
       gz.set(file, { tag, buf });
       gzBytes += buf.length;
       for (const [k, v] of gz) {
@@ -72,7 +84,7 @@ function gzipped(file, tag, done) {
         gz.delete(k);
         gzBytes -= v.buf.length;
       }
-      done(null, buf);
+      finish(null, buf);
     });
   });
 }
@@ -94,7 +106,7 @@ const server = http.createServer((req, res) => {
   // the project folder is also the tutorial's sample (/sample/*); with --no-project it is only that, and the
   // viewer starts empty, as it does for someone who brings their own drawings
   const prefix = rel.startsWith('/project/') ? '/project' : rel.startsWith('/sample/') ? '/sample' : rel.startsWith('/mine/') ? '/mine' : '';
-  if (prefix === '/project' && noProject) {
+  if ((prefix === '/project' && noProject) || (prefix === '/mine' && args.includes('--sample-only'))) {
     res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
     return;
   }

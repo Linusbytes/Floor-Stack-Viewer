@@ -96,7 +96,7 @@ const norm = (s: string) => s.replace(/\s+/g, '').toUpperCase();
 /** All hits, ordered by level (as in `levels`), sheet, then top-to-bottom, left-to-right. */
 export function search(index: TextIndex, markups: MarkupText[], query: string | Query | null, opts: SearchOpts): Hit[] {
   const q = typeof query === 'string' ? compileQuery(query) : query;
-  if (!q) return [];
+  if (!q || (opts.limit ?? 5000) <= 0) return [];
   const src = opts.sources ?? { text: true, annot: true, markup: true };
   const limit = opts.limit ?? 5000;
   const hits: Hit[] = [];
@@ -112,9 +112,16 @@ export function search(index: TextIndex, markups: MarkupText[], query: string | 
       mine.push({ level: sh.level, sheet: sh.id, set: sh.set, source: it.kind === 0 ? 'text' : 'annot', text: it.s, match: r[0], box: toStack(m, it.box) });
     }
     // the same string as text layer and as SHX annotation at the same place: keep the text layer
-    const texts = mine.filter((h) => h.source === 'text');
+    const texts = new Map<string, Box[]>();
     for (const h of mine) {
-      if (h.source === 'annot' && texts.some((t) => norm(t.text) === norm(h.text) && overlap(t.box, h.box) > 0.5)) continue;
+      if (h.source !== 'text') continue;
+      const key = norm(h.text);
+      const boxes = texts.get(key);
+      if (boxes) boxes.push(h.box);
+      else texts.set(key, [h.box]);
+    }
+    for (const h of mine) {
+      if (h.source === 'annot' && texts.get(norm(h.text))?.some((box) => overlap(box, h.box) > 0.5)) continue;
       hits.push(h);
       if (hits.length >= limit) break;
     }
@@ -122,6 +129,7 @@ export function search(index: TextIndex, markups: MarkupText[], query: string | 
   }
   if (src.markup) {
     for (const mk of markups) {
+      if (hits.length >= limit) break;
       if (!mk.text) continue;
       const r = q.test(mk.text);
       if (r) hits.push({ level: mk.level, sheet: mk.sheet, source: 'markup', text: mk.text.split(/\r?\n/).find((l) => q.test(l)) ?? mk.text, match: r[0], box: mk.box, markupId: mk.id });

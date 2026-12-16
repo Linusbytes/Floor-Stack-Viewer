@@ -122,6 +122,8 @@ export interface Issue {
 export interface Markup {
   /** unique name, written to PDF as /NM; stable across round trips */
   id: string;
+  /** Original page-local PDF name when it collides with a different sheet's markup. */
+  pdfName?: string;
   type: MarkupType;
   /** level name, e.g. "L3" */
   level: string;
@@ -466,6 +468,7 @@ export function normaliseMarkup(j: any): Markup | null {
       raised: str(i.raised),
     };
   }
+  if (str(j.pdfName)) m.pdfName = str(j.pdfName);
   if (str(j.stamp)) m.stamp = str(j.stamp);
   if (j.hidden === true) m.hidden = true;
   if (Array.isArray(j.exported)) m.exported = j.exported.filter((s: unknown) => typeof s === 'string');

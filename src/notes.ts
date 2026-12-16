@@ -20,7 +20,7 @@ export interface Bookmark {
   sets: string[];
   /** ghost settings, if they were saved with the view */
   /** `depth` is the floors below the focus (and, in files written before the window had two sides, also above); `above` the floors above; `picked` exact picked floor indices */
-  ghosts?: { on: boolean; depth: number; above?: number; picked?: number[]; opacity: number };
+  ghosts?: { on: boolean; depth: number; above?: number; picked?: number[]; pickedNames?: string[]; opacity: number };
   created: string;
 }
 
@@ -129,7 +129,9 @@ export function parseNotes(text: string | null, units = ''): NotesFile {
     const g = b.ghosts;
     if (g && fin(g.depth) && fin(g.opacity)) {
       const picked = Array.isArray(g.picked) ? g.picked.filter((v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 0) : undefined;
-      bm.ghosts = { on: g.on !== false, depth: g.depth, ...(fin(g.above) ? { above: g.above } : {}), ...(picked ? { picked } : {}), opacity: g.opacity };
+      const pickedNames = Array.isArray(g.pickedNames) && g.pickedNames.every((v: unknown) => typeof v === 'string')
+        ? g.pickedNames : picked?.map((i: number) => S.levels?.[i]).filter(Boolean);
+      bm.ghosts = { ...(pickedNames?.length ? { pickedNames } : {}), on: g.on !== false, depth: g.depth, ...(fin(g.above) ? { above: g.above } : {}), ...(picked ? { picked } : {}), opacity: g.opacity };
     }
     out.bookmarks.push(bm);
   }
@@ -175,6 +177,7 @@ export async function loadNotes(): Promise<boolean> {
   const text = await A.fetchText('notes.json');
   N.base = hash(text ?? '');
   const local = store.get<Local>('notes');
+  if (text == null && local?.dirty) N.base = local.base;
   let stale = false;
   try {
     if (local && local.base === N.base) adopt(parseNotes(local.data, units()), local.dirty);
@@ -229,15 +232,16 @@ export async function importNotes(file?: File | null): Promise<void> {
 export async function revertNotes(): Promise<void> {
   if (!confirm('Discard local bookmark and comment edits and reload notes.json from the project folder?')) return;
   const text = await A.fetchText('notes.json');
-  N.base = hash(text ?? '');
+  if (text == null) return toast('Unable to read notes.json. Local edits kept. Check the project and try again.');
   try {
     adopt(parseNotes(text, units()), false);
   } catch {
-    adopt(parseNotes(null, units()), false);
+    return toast('Invalid notes.json. Local edits kept.');
   }
+  N.base = hash(text);
   store.remove('notes');
   notesChanged();
-  toast(text ? 'Bookmarks and comments reloaded from the project folder' : 'No notes.json in the project folder: bookmarks and comments cleared');
+  toast('Bookmarks and comments reloaded from the project folder');
 }
 
 // ---------------------------------------------------------------- bookmarks
@@ -260,7 +264,7 @@ function captureView(): Bookmark {
       on: st.ghostsOn,
       depth: st.depthBelow,
       above: st.depthAbove,
-      ...(st.pickedLevels ? { picked: [...st.pickedLevels] } : {}),
+      ...(st.pickedLevels ? { picked: [...st.pickedLevels], pickedNames: st.pickedLevels.map((i) => S.levels[i]) } : {}),
       opacity: st.ghostOpacity,
     };
   }
@@ -315,7 +319,8 @@ export function gotoBookmark(id: string): void {
     const side = (v: number) => Math.max(0, Math.min(S.levels.length - 1, Math.round(v)));
     st.depthBelow = side(bm.ghosts.depth);
     st.depthAbove = side(bm.ghosts.above ?? bm.ghosts.depth); // older bookmarks: the same on both sides
-    st.pickedLevels = Array.isArray(bm.ghosts.picked) ? bm.ghosts.picked.filter((v) => Number.isInteger(v) && v >= 0 && v < S.levels.length) : null;
+    const picked = bm.ghosts.pickedNames?.map((name) => S.levels.indexOf(name)) ?? bm.ghosts.picked;
+    st.pickedLevels = picked ? picked.filter((v) => Number.isInteger(v) && v >= 0 && v < S.levels.length) : null;
     st.ghostOpacity = Math.max(0, Math.min(1, bm.ghosts.opacity));
   }
   const w = port?.width ?? 0;

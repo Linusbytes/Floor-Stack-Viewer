@@ -199,6 +199,10 @@ export function setMode(mode: Mode): void {
 
 // ---------------------------------------------------------------- files
 export async function saveFile(name: string, data: BlobPart, mime: string): Promise<void> {
+  await saveWithResult(name, data, mime);
+}
+
+export async function saveWithResult(name: string, data: BlobPart, mime: string): Promise<'saved' | 'requested' | 'cancelled'> {
   const blob = new Blob([data], { type: mime });
   const picker = (window as any).showSaveFilePicker;
   if (picker) {
@@ -209,9 +213,9 @@ export async function saveFile(name: string, data: BlobPart, mime: string): Prom
       await w.write(blob);
       await w.close();
       toast(`Saved ${handle.name}`);
-      return;
+      return 'saved';
     } catch (err: any) {
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError') return 'cancelled';
       // fall through to a plain download
     }
   }
@@ -220,7 +224,8 @@ export async function saveFile(name: string, data: BlobPart, mime: string): Prom
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  toast(`Downloaded ${name}`);
+  toast(`Download requested for ${name}`);
+  return 'requested';
 }
 
 export function pickFile(accept: string): Promise<File | null> {
@@ -386,8 +391,13 @@ export function exportXlsx(): Promise<void> {
 
 export async function revertRegister(): Promise<void> {
   if (!confirm('Discard local register edits and reload register.csv from the project folder?')) return;
-  const text = await fetchText('register.csv');
-  adoptRegister(Register.fromCsv(text ?? ''), hash(text ?? ''), false);
+  const text = await readText('register.csv');
+  if (text == null) return toast('Unable to read register.csv. Local edits kept. Check the project and try again.');
+  try {
+    adoptRegister(Register.fromCsv(text), hash(text), false);
+  } catch {
+    return toast('Invalid register.csv. Local edits kept.');
+  }
   store.remove('register');
   toast('Register reloaded from the project folder');
 }

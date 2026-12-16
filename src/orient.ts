@@ -5,7 +5,8 @@ import * as A from './actions.ts';
 import { diffActive } from './diff.ts';
 import { initMinimap, toggleMinimap } from './minimap.ts';
 import { FOCUS_INK } from './palette.ts';
-import { S, depthReach, getAlign, isGhost, levelColour, on, referenceId, saveSettings, settledOpacity, sheetById, toast } from './state.ts';
+import { mmPerStackPx } from './markup/store.ts';
+import { S, depthReach, isGhost, levelColour, on, referenceId, saveSettings, settledOpacity, toast } from './state.ts';
 import { V } from './view3d.ts';
 
 type Kid = Node | string | null | false | undefined;
@@ -129,10 +130,7 @@ let barSig = '';
 
 /** Metres on site per building-coordinate pixel, from the drawing scale of the reference sheet (0 if unknown). */
 function metresPerPx(): number {
-  const ref = sheetById(referenceId());
-  const set = S.project.sets.find((s) => s.id === ref?.set) as { scale?: number } | undefined;
-  if (!ref || !set?.scale || !S.project.dpi) return 0;
-  return ((0.0254 / S.project.dpi) * set.scale) / (getAlign(ref.id).scale || 1);
+  return mmPerStackPx(referenceId()) / 1000;
 }
 
 function renderScaleBar(): void {

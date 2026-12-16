@@ -3,7 +3,7 @@
 // jumping level and zooming; the hits of the focus level are outlined on the plan.
 import type { Mat } from '../affine.ts';
 import type { Pt, SheetInfo } from '../types.ts';
-import { compileQuery, groupHits, search, type Hit, type MarkupText } from './searchCore.ts';
+import { compileQuery, groupHits, search, type Hit, type HitGroup, type MarkupText } from './searchCore.ts';
 import { loadIndex, type TextIndex } from './textIndex.ts';
 
 export interface SearchDeps {
@@ -107,13 +107,54 @@ function run(): void {
 
 const key = (h: Hit | undefined) => (h ? `${h.sheet}|${h.source}|${h.text}|${h.box.map((v) => Math.round(v)).join(',')}` : '');
 
-function render(): void {
+// Keep a single scrolling list with space reserved for the offscreen rows.
+const rowHeight = 24;
+const entries: (number | HitGroup)[] = [];
+let paintedStart = -1;
+let paintedEnd = -1;
+
+function render(reveal = false): void {
   input.classList.toggle('bad', !!R.error);
   input.title = R.error || 'Find tags on every level and sheet (Ctrl+F)\nEnter next · Shift+Enter previous\n* any · ? one char · /regex/';
-  countEl.textContent = !R.query.trim() ? '' : !R.index ? '…' : R.hits.length ? `${R.cur >= 0 ? R.cur + 1 + '/' : ''}${R.hits.length}` : '0';
-  const groups = groupHits(R.hits);
+  countEl.textContent = !R.query.trim() ? '' : !R.index ? '…' : R.hits.length ? `${R.cur >= 0 ? R.cur + 1 + '/' : ''}${R.hits.length}${R.hits.length === 5000 ? '+' : ''}` : '0';
+  entries.length = 0;
+  for (const g of groupHits(R.hits)) {
+    entries.push(g);
+    if (!R.collapsed.has(`${g.level}|${g.sheet}`)) {
+      for (let i = 0; i < g.count; ++i) entries.push(g.start + i);
+    }
+  }
+  paintedStart = -1;
+  paintWindow();
+  if (reveal) {
+    const y = entries.indexOf(R.cur) * rowHeight;
+    if (y < list.scrollTop) list.scrollTop = y;
+    else if (y + rowHeight > list.scrollTop + list.clientHeight) list.scrollTop = y + rowHeight - list.clientHeight;
+    paintWindow();
+  }
+}
+
+function paintWindow(): void {
+  const height = list.clientHeight || window.innerHeight;
+  const top = Math.min(list.scrollTop, Math.max(0, entries.length * rowHeight - height));
+  const start = Math.max(0, Math.floor(top / rowHeight) - 10);
+  const end = Math.min(entries.length, Math.ceil((top + height) / rowHeight) + 10);
+  if (start === paintedStart && end === paintedEnd) return;
+  paintedStart = start;
+  paintedEnd = end;
+  const spacer = (n: number) => el('div', { style: `height:${n * rowHeight}px` });
   const frag = document.createDocumentFragment();
-  for (const g of groups) {
+  frag.append(spacer(start));
+  for (const g of entries.slice(start, end)) {
+    if (typeof g === 'number') {
+      const i = g;
+      const h = R.hits[i];
+      const at = h.text.indexOf(h.match);
+      const body = at >= 0 ? [h.text.slice(0, at), el('b', {}, h.match), h.text.slice(at + h.match.length)] : [h.text];
+      frag.append(el('button', { class: 'sr-row' + (i === R.cur ? ' cur' : ''), 'data-i': i, title: h.source === 'text' ? 'Text' : h.source === 'annot' ? 'SHX / annotation' : 'Markup', onclick: () => go(i) },
+        el('span', { class: 'src ' + h.source }), el('span', { class: 'txt' }, ...body)));
+      continue;
+    }
     const gk = `${g.level}|${g.sheet}`;
     const shut = R.collapsed.has(gk);
     frag.append(
@@ -127,21 +168,12 @@ function render(): void {
         },
       }, el('span', { class: 'lv' }, g.level), el('span', { class: 'sh' }, g.sheet === 'markups' ? '✎' : g.sheet), el('span', { class: 'n' }, String(g.count))),
     );
-    if (shut) continue;
-    const rows = el('div', { class: 'sr-rows' });
-    g.hits.forEach((h, k) => {
-      const i = g.start + k;
-      const at = h.text.indexOf(h.match);
-      const body = at >= 0 ? [h.text.slice(0, at), el('b', {}, h.match), h.text.slice(at + h.match.length)] : [h.text];
-      rows.append(el('button', { class: 'sr-row' + (i === R.cur ? ' cur' : ''), 'data-i': i, title: h.source === 'text' ? 'Text' : h.source === 'annot' ? 'SHX / annotation' : 'Markup', onclick: () => go(i) },
-        el('span', { class: 'src ' + h.source }), el('span', { class: 'txt' }, ...body)));
-    });
-    frag.append(rows);
   }
+  frag.append(spacer(entries.length - end));
   list.replaceChildren(frag);
-  list.querySelector('.sr-row.cur')?.scrollIntoView({ block: 'nearest' });
 }
 
+let pulsing = false;
 function go(i: number): void {
   if (!R.hits.length) return;
   R.cur = ((i % R.hits.length) + R.hits.length) % R.hits.length;
@@ -149,12 +181,13 @@ function go(i: number): void {
   R.collapsed.delete(`${h.level}|${h.source === 'markup' ? 'markups' : (h.sheet ?? '')}`);
   R.flashUntil = performance.now() + 1200;
   R.deps!.goto(h);
-  render();
-  pulse();
+  render(true);
+  if (!pulsing) pulse();
 }
 
 function pulse(): void {
-  if (performance.now() < R.flashUntil) {
+  pulsing = performance.now() < R.flashUntil;
+  if (pulsing) {
     R.deps?.requestRender();
     requestAnimationFrame(pulse);
   } else R.deps?.requestRender();
@@ -172,9 +205,9 @@ export function initSearch(h: HTMLElement, deps: SearchDeps): void {
       timer = window.setTimeout(() => {
         R.query = input.value;
         R.cur = -1;
-        if (R.index) run();
-        else void ensureIndex();
-        render();
+        list.scrollTop = 0;
+        run();
+        if (!R.index) void ensureIndex();
       }, 120);
     },
     onkeydown: (e: KeyboardEvent) => {
@@ -209,7 +242,8 @@ export function initSearch(h: HTMLElement, deps: SearchDeps): void {
     return b;
   };
   const nav = (dir: number, label: string, title: string) => el('button', { class: 'sr-nav', title, onclick: () => go(R.cur < 0 ? (dir > 0 ? 0 : R.hits.length - 1) : R.cur + dir) }, label);
-  list = el('div', { class: 'sr-list' });
+  list = el('div', { class: 'sr-list', onscroll: paintWindow });
+  new ResizeObserver(paintWindow).observe(list);
   host.replaceChildren(
     el('div', { class: 'sr-bar' }, el('span', { class: 'sr-icon', 'aria-hidden': 'true' }, '⌕'), input, countEl, nav(-1, '▲', 'Previous (Shift+Enter)'), nav(1, '▼', 'Next (Enter)')),
     el('div', { class: 'sr-chips' }, chip('text', 'T', 'PDF text'), chip('annot', 'SHX', 'SHX / annotation text'), chip('markup', '✎', 'Markups')),

@@ -4,7 +4,7 @@ import type { SheetInfo } from './types.ts';
 interface Tile {
   img: HTMLImageElement | ImageBitmap;
   ready: boolean;
-  failed: boolean;
+  retryAt?: number;
   pinned: boolean;
 }
 
@@ -91,10 +91,18 @@ export class TileCache {
   }
   private localSheets = new Map<string, SheetInfo>();
 
+  preloadBegin(): void {
+    for (const tile of this.map.values()) tile.pinned = false;
+  }
+
   /** Returns the decoded image, or null while it is loading (the load is started). */
   get(sheet: SheetInfo, level: number, c: number, r: number, pinned = false): HTMLImageElement | ImageBitmap | null {
     const key = `${sheet.id}/${level}/${c}_${r}`;
     let t = this.map.get(key);
+    if (t?.retryAt && performance.now() >= t.retryAt) {
+      this.map.delete(key);
+      t = undefined;
+    }
     if (t) {
       // refresh LRU position
       this.map.delete(key);
@@ -105,7 +113,7 @@ export class TileCache {
     if (sheet.local) {
       // an uploaded drawing: the tile is made from the file (local/localsheets.ts)
       this.localSheets.set(sheet.id, sheet);
-      const lt: Tile = { img: null as unknown as ImageBitmap, ready: false, failed: false, pinned };
+      const lt: Tile = { img: null as unknown as ImageBitmap, ready: false, pinned };
       this.map.set(key, lt);
       this.pending++;
       localTile(sheet, level, c, r)
@@ -122,13 +130,13 @@ export class TileCache {
           if (isDropped(err) && this.map.get(key) === lt) {
             this.map.delete(key); // asked for again if still on screen
             this.onLoad();
-          } else lt.failed = true;
+          } else lt.retryAt = performance.now() + 3000;
         })
         .finally(() => this.pending--);
       return null;
     }
     const img = new Image();
-    t = { img, ready: false, failed: false, pinned };
+    t = { img, ready: false, pinned };
     this.map.set(key, t);
     const tile = t;
     img.decoding = 'async';
@@ -136,6 +144,7 @@ export class TileCache {
     img
       .decode()
       .then(() => {
+        if (this.map.get(key) !== tile) return;
         tile.ready = true;
         this.readyCount++;
         this.gen++;
@@ -143,7 +152,7 @@ export class TileCache {
         this.onLoad();
       })
       .catch(() => {
-        tile.failed = true;
+        tile.retryAt = performance.now() + 3000;
       })
       .finally(() => {
         this.pending--;
@@ -165,6 +174,7 @@ export class TileCache {
 
   /** Forgets every tile of a sheet (its file was replaced or removed). */
   forgetSheet(id: string): void {
+    this.localSheets.delete(id);
     for (const [k, t] of [...this.map]) {
       if (!k.startsWith(id + '/')) continue;
       this.map.delete(k);

@@ -74,7 +74,7 @@ export function writeXfdf(sheet: SheetCtx, geom: PageGeom, markups: Markup[], pd
     const el = ELEMENT[s.subtype];
     if (!el) continue;
     const at: [string, string | undefined][] = [
-      ['page', '0'],
+      ['page', String((sheet.page ?? 1) - 1)],
       ['rect', s.rect.map(n).join(',')],
       ['name', s.nm],
       ['title', s.t],
@@ -172,12 +172,20 @@ function find(n: XNode, name: string): XNode | undefined {
 
 const numsOf = (s: string | undefined) => (s ?? '').split(/[,;\s]+/).filter(Boolean).map(Number).filter(Number.isFinite);
 
-/** Reads an XFDF file's annotations (all pages are taken as the sheet's page). */
+export function xfdfSource(text: string): { href?: string; pages: number[] } {
+  const root = parseXml(text);
+  const pages = new Set((find(root, 'annots')?.kids ?? []).map((e) => Number(e.attrs.page ?? 0) + 1));
+  if ([...pages].some((p) => !Number.isSafeInteger(p) || p < 1)) throw new Error('Invalid XFDF page number');
+  return { href: find(root, 'f')?.attrs.href, pages: [...pages] };
+}
+
+/** XFDF page numbers are zero-based. */
 export function readXfdf(text: string, sheet: SheetCtx, geom: PageGeom): ImportedAnnot[] {
   const root = parseXml(text);
   const annots = find(root, 'annots');
   const specs: Spec[] = [];
   for (const e of annots?.kids ?? []) {
+    if (Number(e.attrs.page ?? 0) !== (sheet.page ?? 1) - 1) continue;
     const subtype = SUBTYPE[e.name];
     if (!subtype) continue;
     const a = e.attrs;

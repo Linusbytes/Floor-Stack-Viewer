@@ -110,12 +110,18 @@ async function indexFor(sheetId: string | undefined): Promise<Index | null> {
   const p = readSegments(sh)
     .then(async (raw) => {
       const idx = await buildSliced(raw, m, sig);
+      if (indexes.get(sh.id) !== p || sheetById(sh.id) !== sh) return null;
+      if (alignMat(sh.id).join(',') !== sig) {
+        indexes.delete(sh.id);
+        prefetch(sh.id);
+        return null;
+      }
       indexes.set(sh.id, idx);
       return idx;
     })
     .catch((err) => {
       console.warn('snap: could not read linework of', sh.id, err);
-      indexes.set(sh.id, null);
+      if (indexes.get(sh.id) === p) indexes.delete(sh.id);
       return null;
     });
   indexes.set(sh.id, p);
@@ -134,11 +140,12 @@ export function prefetchSheetFrame(sheetId: string | null): void {
   const p = readSegments(sh)
     .then(async (raw) => {
       const idx = await buildSliced(raw, SHEET_FRAME, 'sheet');
+      if (local.get(sh.id) !== p || sheetById(sh.id) !== sh) return null;
       local.set(sh.id, idx);
       return idx;
     })
     .catch(() => {
-      local.set(sh.id, null);
+      if (local.get(sh.id) === p) local.delete(sh.id);
       return null;
     });
   local.set(sh.id, p);
@@ -160,7 +167,7 @@ export function forgetSnap(sheetId: string): void {
 /** True once a sheet's linework is ready to snap to. */
 export function snapReady(sheetId: string | undefined): boolean {
   const v = sheetId ? indexes.get(sheetId) : undefined;
-  return !!v && !(v instanceof Promise);
+  return !!v && !(v instanceof Promise) && v.sig === alignMat(sheetId!).join(',');
 }
 
 /** Builds a snap index from raw sheet-px segments (x1 y1 x2 y2 …) and the sheet's alignment (tests use this directly). */
@@ -171,7 +178,13 @@ export type { Index as SnapIndex };
 
 /** Nearest snap point within tol (stack px) on the given sheets, or null. Synchronous: uses what is loaded. */
 export function snapAt(sheetIds: string[], p: Pt, tol: number): Snap | null {
-  const list = sheetIds.map((id) => indexes.get(id)).filter((v): v is Index => !!v && !(v instanceof Promise));
+  const list: Index[] = [];
+  for (const id of sheetIds) {
+    const idx = indexes.get(id);
+    if (!idx || idx instanceof Promise) continue;
+    if (idx.sig === alignMat(id).join(',')) list.push(idx);
+    else prefetch(id);
+  }
   return snapIn(list, p, tol);
 }
 

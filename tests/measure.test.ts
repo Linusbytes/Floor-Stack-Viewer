@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { measureValue, polyArea, toolDefaults, type Markup } from '../src/markup/model.ts';
 import { buildSnapIndex, snapIn } from '../src/markup/snap.ts';
-import { MK, measureLabel, mmPerStackPx } from '../src/markup/store.ts';
+import { MK, measureLabel, mmPerStackPx, openMarkupFile, undoMarkup, redoMarkup } from '../src/markup/store.ts';
 import { S } from '../src/state.ts';
 import type { Pt } from '../src/types.ts';
 
@@ -32,6 +32,41 @@ function setupProject(): void {
 test('stated scale: 1 sheet px at 200 dpi and 1:150 is 19.05 mm', () => {
   setupProject();
   assert.ok(Math.abs(mmPerStackPx('ACMV05_01') - 19.05) < 1e-9);
+});
+
+test('sheet scale precedes set scale, manual calibration precedes both', () => {
+  setupProject();
+  const sheet = S.project.sheets[0];
+  sheet.drawingScale = 100;
+  assert.ok(Math.abs(mmPerStackPx(sheet.id) - 12.7) < 1e-9);
+  MK.calibration[sheet.id] = 15;
+  assert.equal(mmPerStackPx(sheet.id), 15);
+});
+
+test('invalid and empty reviews preserve edits and a combined replacement is undoable', () => {
+  setupProject();
+  const a = mk('note', [[1, 2]], 'ACMV05_01');
+  const b = mk('note', [[3, 4]], 'ACMV05_02');
+  MK.list = [a];
+  const n = MK.undo.length;
+  assert.throws(() => openMarkupFile(JSON.stringify({ markups: [b, null] })));
+  assert.throws(() => openMarkupFile(JSON.stringify({ markups: [{ ...b, type: 'line' }] })));
+  openMarkupFile('{"markups":[]}');
+  assert.equal(MK.undo.length, n);
+  assert.equal(MK.list[0], a);
+  openMarkupFile('{"calibration":{"ACMV05_01":12}}');
+  assert.equal(MK.list[0], a);
+  let notes = 'old', next = 'new';
+  openMarkupFile(JSON.stringify({ markups: [b] }), () => { [notes, next] = [next, notes]; });
+  assert.equal(MK.list[0].id, b.id);
+  assert.equal(notes, 'new');
+  assert.ok(undoMarkup());
+  assert.equal(notes, 'old');
+  assert.equal(MK.list[0].id, a.id);
+  assert.equal(MK.calibration.ACMV05_01, 12);
+  assert.ok(redoMarkup());
+  assert.equal(notes, 'new');
+  assert.equal(MK.list[0].id, b.id);
 });
 
 test('area of a drawn rectangle equals w Ã— h', () => {
