@@ -13,11 +13,13 @@ export interface PageGeom {
   view: [number, number, number, number];
   /** /Rotate in degrees (0, 90, 180, 270) */
   rotate: number;
+  /** /UserUnit in multiples of 1/72 inch, as used by the PDF.js viewport. */
+  userUnit?: number;
 }
 
 /** PDF user space -> sheet px (pdf.js PageViewport transform at scale dpi/72). */
 export function pdfToSheet(g: PageGeom, dpi: number): Mat {
-  const scale = dpi / 72;
+  const scale = dpi / 72 * (g.userUnit ?? 1);
   const vb = g.view;
   const cx = (vb[2] + vb[0]) / 2;
   const cy = (vb[3] + vb[1]) / 2;

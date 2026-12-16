@@ -49,6 +49,7 @@ export interface Spec {
   contents?: string;
   rc?: string;
   da?: string;
+  rotate?: number;
   ds?: string;
   c?: number[];
   ic?: number[];
@@ -127,7 +128,12 @@ export function plainOfRich(rc: string): string {
     .replace(/<br\s*\/?>/gi, '')
     .replace(/<\/p>\s*<p[^>]*>/gi, '\n')
     .replace(/<[^>]+>/g, '')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&#(\d+|x[\da-f]+);/gi, (entity, digits: string) => {
+      const code = Number(/^x/i.test(digits) ? '0' + digits : digits);
+      return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : entity;
+    })
+    .replace(/&amp;/g, '&')
     .trim();
 }
 
@@ -136,9 +142,12 @@ function rdOf(rect: number[], inner?: number[]): number[] | undefined {
   return [inner[0] - rect[0], rect[3] - inner[3], rect[2] - inner[2], inner[1] - rect[1]].map((v) => fixed(Math.max(0, v)));
 }
 
+const pageRotation = (geom: PageGeom) => geom.rotate % 90 === 0 ? (geom.rotate % 360 + 360) % 360 : 0;
+
 /** Annotation specs for a set of markups (parents, then their replies and review states). */
 export function buildSpecs(sheet: SheetCtx, geom: PageGeom, markups: Markup[], label?: (m: Markup) => string | undefined): Spec[] {
   const T = stackToPdf(geom, sheet.dpi, sheet.align);
+  const rotation = pageRotation(geom);
   const k = matScale(T); // pt per stack px
   const mmPerPt = sheet.mmPerStackPx && sheet.mmPerStackPx > 0 ? sheet.mmPerStackPx / k : 0;
   const out: Spec[] = [];
@@ -146,7 +155,7 @@ export function buildSpecs(sheet: SheetCtx, geom: PageGeom, markups: Markup[], l
     const lab = MEASURE_TYPES.includes(m.type) ? label?.(m) : undefined;
     const pts = mapPts(T, m.pts);
     const inks = m.inks?.map((s) => mapPts(T, s));
-    const ap = buildAppearance(m, { pts, inks, label: lab });
+    const ap = buildAppearance(m, { pts, inks, label: lab }, rotation);
     const rect = ap.bbox.map(fixed);
     const st = m.style;
     const ewcJson = { ...m };
@@ -175,13 +184,15 @@ export function buildSpecs(sheet: SheetCtx, geom: PageGeom, markups: Markup[], l
         s.subtype = 'Text';
         s.name = 'Comment';
         s.c = rgbArray(st.fill ?? '#ffd43b');
-        s.f = 28;
+        // The appearance already compensates for /Rotate. Avoid a second turn by a NoRotate-aware reader.
+        s.f = rotation ? 12 : 28;
         delete s.bs;
         break;
       case 'textbox':
       case 'typewriter':
       case 'callout':
         s.subtype = 'FreeText';
+        if (rotation) s.rotate = rotation; // editors that regenerate the text after an edit
         s.c = m.type !== 'typewriter' && st.fill ? rgbArray(st.fill) : undefined;
         s.da = `${rgbArray(st.textColor).join(' ')} rg /Helv ${fixed(st.fontSize)} Tf`;
         s.ds = `font: Helvetica ${fixed(st.fontSize)}pt; text-align:left; color:${st.textColor}`;
@@ -395,9 +406,14 @@ function markupOf(s: Spec, sheet: SheetCtx, geom: PageGeom): Markup | null {
   let inks: Pt[][] | undefined;
   const pad = (s.bs?.w ?? 1) / 2 + 1;
   switch (s.subtype) {
-    case 'Text':
-      pts = mapPts(T, [[s.rect[0], s.rect[3]]]);
+    case 'Text': {
+      // Our earlier NoRotate notes anchored the unrotated rectangle's top left.
+      const angle = s.f & 16 ? 0 : pageRotation(geom);
+      const x = angle === 180 || angle === 270 ? s.rect[2] : s.rect[0];
+      const y = angle === 90 || angle === 180 ? s.rect[1] : s.rect[3];
+      pts = mapPts(T, [[x, y]]);
       break;
+    }
     case 'FreeText': {
       const box = innerOf(s, type === 'typewriter' ? 0 : pad);
       const bp = sortedBox(T, box);

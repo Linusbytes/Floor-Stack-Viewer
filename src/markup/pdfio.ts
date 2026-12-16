@@ -17,6 +17,7 @@ import {
 import type { Markup } from './model.ts';
 import type { PageGeom } from './pagemap.ts';
 import { buildSpecs, importSpecs, type ImportedAnnot, type SheetCtx, type Spec } from './annotspec.ts';
+import { addBookmarks, discardUnreferenced, signedDocument, subsetPages } from './pdfpages.ts';
 
 export { mergeImport, type ImportedAnnot, type MergeResult, type SheetCtx } from './annotspec.ts';
 
@@ -33,13 +34,92 @@ function geomOf(page: PDFPage): PageGeom {
     Math.min(mb.x + mb.width, cb.x + cb.width),
     Math.min(mb.y + mb.height, cb.y + cb.height),
   ];
-  return { view, rotate: page.getRotation().angle };
+  const unit = page.node.lookupMaybe(PDFName.of('UserUnit'), PDFNumber)?.asNumber();
+  return { view, rotate: page.getRotation().angle, ...(unit && unit > 0 && unit !== 1 ? { userUnit: unit } : {}) };
 }
 
 /** The page's view box (CropBox ∩ MediaBox, inherited attributes included) and /Rotate. */
 export async function pageGeomOf(bytes: Uint8Array, page = 1): Promise<PageGeom> {
   const doc = await load(bytes);
   return geomOf(doc.getPage(page - 1));
+}
+
+export interface BinderSource { id: string; page: number; source: string; fingerprint?: string }
+export interface Binder {
+  readonly pageCount: number;
+  readonly fingerprint?: string;
+  pageGeom(page: number): PageGeom;
+  readAnnotations(sheet: SheetCtx, page: number): ReturnType<typeof readPageAnnotations>;
+  sourceMap(): (BinderSource | null)[];
+}
+export interface BinderPage { source: Binder; page: number; sheet: SheetCtx; markups: Markup[]; /** bookmark text in a combined PDF */ title?: string }
+
+const binders = new WeakMap<Binder, PDFDocument>();
+const sourceKey = PDFName.of('FSVSource');
+const nonempty = (val: unknown): val is string => typeof val === 'string' && !!val.trim();
+function sourceRecord(page: PDFPage, index: number): BinderSource | null {
+  const value = page.node.get(sourceKey, true);
+  if (value === undefined) return null;
+  const text = page.doc.context.lookup(value);
+  if (text instanceof PDFHexString || text instanceof PDFString) {
+    try {
+      const row = JSON.parse(text.decodeText());
+      if (nonempty(row?.id) && nonempty(row.source) && Number.isSafeInteger(row.page) && row.page >= 1 &&
+          (row.fingerprint === undefined || (typeof row.fingerprint === 'string' && /^[a-f\d]{64}$/i.test(row.fingerprint))))
+        return { id: row.id, page: row.page, source: row.source, ...(row.fingerprint ? { fingerprint: row.fingerprint.toLowerCase() } : {}) };
+    } catch { /* report the actual page below */ }
+  }
+  throw new Error('Invalid /FSVSource mapping on PDF page ' + (index + 1));
+}
+
+export async function fingerprintOf(bytes: Uint8Array): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return undefined;
+  const view = bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length) : bytes.slice();
+  const digest = await subtle.digest('SHA-256', view);
+  return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+}
+
+/** Parse once. The document is held privately and never edited, including during concurrent exports. */
+export async function openBinder(bytes: Uint8Array): Promise<Binder> {
+  const [doc, fingerprint] = await Promise.all([load(bytes), fingerprintOf(bytes)]);
+  if (doc.isEncrypted || doc.context.trailerInfo.Encrypt) throw new Error('Encrypted PDFs require an unprotected source copy.');
+  const pageCount = doc.getPageCount();
+  if (!pageCount) throw new Error('The source PDF has no pages.');
+  const checked = (page: number) => {
+    if (!Number.isInteger(page) || page < 1 || page > pageCount) throw new Error('Invalid source PDF page ' + page);
+    return page;
+  };
+  const source: Binder = {
+    pageCount, fingerprint,
+    pageGeom: page => geomOf(doc.getPage(checked(page) - 1)),
+    readAnnotations: (sheet, page) => readPageAnnotations(doc, sheet, checked(page)),
+    sourceMap: () => doc.getPages().map(sourceRecord),
+  };
+  binders.set(source, doc);
+  return source;
+}
+
+interface WriteOptions { flatten?: boolean; label?: (m: Markup) => string | undefined }
+const saveOptions = { useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false };
+
+/** Export an ordered subset. The supplied page numbers always refer to the original source PDF. */
+export async function exportBinder(pages: BinderPage[], opts: WriteOptions = {}): Promise<Uint8Array> {
+  const doc = await subsetPages(pages.map(({ source, page, sheet }) => {
+    const doc = binders.get(source);
+    if (!doc) throw new Error('Reopen the source PDF before exporting.');
+    if (!nonempty(sheet.id) || !nonempty(sheet.fileName)) throw new Error('Missing PDF sheet ID or source name.');
+    return { doc, page };
+  }));
+  pages.forEach(({ source, page, sheet, markups }, i) => {
+    const target = doc.getPage(i);
+    target.node.set(sourceKey, PDFHexString.fromText(JSON.stringify({ id: sheet.id, page, source: sheet.fileName, fingerprint: source.fingerprint })));
+    if (markups.length) writePage(doc, target, sheet, markups, opts);
+  });
+  if (pages.length > 1) addBookmarks(doc, pages.map(({ title, sheet }) => title ?? sheet.level));
+  discardUnreferenced(doc);
+  return doc.save(saveOptions);
 }
 
 // ---------------------------------------------------------------- writing
@@ -77,8 +157,14 @@ function annotDict(doc: PDFDocument, s: Spec, apRef: PDFRef | undefined, irt: PD
   if (s.it) set('IT', PDFName.of(s.it));
   if (s.name) set('Name', PDFName.of(s.name));
   if (s.da) set('DA', PDFString.of(s.da));
+  if (s.rotate) set('Rotate', PDFNumber.of(s.rotate));
   if (s.ds) set('DS', txt(s.ds));
-  if (s.rc) set('RC', txt(s.rc));
+  if (s.rc) {
+    // Some readers parse /RC as raw XML bytes, without decoding a PDF UTF-16 text string.
+    // Numeric XML entities keep the stream ASCII while preserving all Unicode code points.
+    const xml = s.rc.replace(/[^\x00-\x7f]/gu, c => '&#' + c.codePointAt(0) + ';');
+    set('RC', PDFHexString.of(Array.from(xml, c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')));
+  }
   if (s.measure) {
     const nf = (u: string, c: number) => ctx.obj({ Type: 'NumberFormat', U: PDFHexString.fromText(u), C: c, D: 100, F: 'D' });
     const md = ctx.obj({ Type: 'Measure', Subtype: 'RL' }) as PDFDict;
@@ -153,8 +239,13 @@ export async function exportAnnotatedPdf(
   opts: { flatten?: boolean; label?: (m: Markup) => string | undefined; page?: number } = {},
 ): Promise<Uint8Array> {
   const doc = await load(bytes);
-  const ctx = doc.context;
   const page = doc.getPage((opts.page ?? 1) - 1);
+  writePage(doc, page, sheet, markups, opts);
+  return doc.save(saveOptions);
+}
+
+function writePage(doc: PDFDocument, page: PDFPage, sheet: SheetCtx, markups: Markup[], opts: WriteOptions): void {
+  const ctx = doc.context;
   const geom = geomOf(page);
   const specs = buildSpecs(sheet, geom, markups, opts.label);
   const writing = new Set(specs.map((s) => s.nm));
@@ -172,7 +263,7 @@ export async function exportAnnotatedPdf(
   const removed = new Set<string>();
   for (const e of entries) {
     const nm = e.dict ? textOf(e.dict, 'NM') : undefined;
-    if (nm && writing.has(nm) && e.ref) removed.add(refKey(e.ref));
+    if (nm && writing.has(nm) && e.ref && !/^autocad shx text$/i.test(textOf(e.dict!, 'T')?.trim() ?? '')) removed.add(refKey(e.ref));
   }
   // replies / popups of removed annotations (repeat for reply chains)
   for (let pass = 0; pass < 4; pass++) {
@@ -193,6 +284,16 @@ export async function exportAnnotatedPdf(
   const fonts: Fonts = {};
 
   if (opts.flatten) {
+    // Different pages may share a resource dictionary or content array. Appending
+    // one page's appearance must never put it on any other page.
+    const resources = page.node.Resources()?.clone(ctx);
+    if (resources) {
+      const xobjects = resources.lookupMaybe(PDFName.of('XObject'), PDFDict);
+      if (xobjects) resources.set(PDFName.of('XObject'), xobjects.clone(ctx));
+      page.node.set(PDFName.of('Resources'), resources);
+    }
+    const contents = page.node.Contents();
+    if (contents instanceof PDFArray) page.node.set(PDFName.of('Contents'), contents.clone(ctx));
     page.node.normalize();
     let content = '';
     for (const s of specs) {
@@ -221,7 +322,6 @@ export async function exportAnnotatedPdf(
     }
     page.node.set(PDFName.of('Annots'), ctx.obj(out));
   }
-  return doc.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
 }
 
 // ---------------------------------------------------------------- reading
@@ -375,6 +475,7 @@ function readPageAnnotations(doc: PDFDocument, sheet: SheetCtx, page: number) {
  */
 export async function withoutComments(bytes: Uint8Array): Promise<{ bytes: Uint8Array; removed: number } | null> {
   const doc = await load(bytes);
+  if (doc.isEncrypted || doc.context.trailerInfo.Encrypt || signedDocument(doc)) return null;
   const ctx = doc.context;
   const nowhere: SheetCtx = { id: '', level: '', dpi: 72, align: [1, 0, 0, 1, 0, 0], fileName: '' };
   let removed = 0;

@@ -323,8 +323,28 @@ function normBox(a: Pt, b: Pt): [number, number, number, number] {
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
 }
 
-/** Builds the normal appearance of a markup in PDF space (y up). */
-export function buildAppearance(m: Markup, g: ApInput): ApResult {
+/** Lay out text, callouts, icons and labels in the page's displayed orientation.
+ * /Rotate is clockwise on display. The inverse turn inside the form keeps its
+ * content upright while /Rect, /BBox, /RD and /CL stay in native PDF coordinates.
+ * Quarter turns need no translation here since we rotate about the same origin twice.
+ */
+export function buildAppearance(m: Markup, g: ApInput, rotation = 0): ApResult {
+  if (!rotation) return uprightAppearance(m, g);
+  const c = rotation === 180 ? -1 : 0, s = rotation === 90 ? 1 : rotation === 270 ? -1 : 0;
+  const upright = ([x, y]: Pt): Pt => [c * x + s * y, -s * x + c * y];
+  const page = ([x, y]: Pt): Pt => [c * x - s * y, s * x + c * y];
+  const box = ([x0, y0, x1, y1]: ApResult['bbox']) => normBox(page([x0, y0]), page([x1, y1]));
+  const ap = uprightAppearance(m, { pts: g.pts.map(upright), inks: g.inks?.map(line => line.map(upright)), label: g.label });
+  return {
+    ...ap,
+    ops: `q ${c} ${s} ${-s} ${c} 0 0 cm\n${ap.ops}Q\n`,
+    bbox: box(ap.bbox),
+    inner: ap.inner && box(ap.inner),
+    callout: ap.callout && [page(ap.callout[0]), page(ap.callout[1]), page(ap.callout[2])],
+  };
+}
+
+function uprightAppearance(m: Markup, g: ApInput): ApResult {
   const st = m.style;
   const w = st.width;
   const b = new Bounds();

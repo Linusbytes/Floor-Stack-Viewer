@@ -423,9 +423,9 @@ export function registerMarkupTabs(a: MarkupTabActions): void {
           col(
             small('file-down', 'Import', () => void importMarkups(), { fam: 'manage', tip: 'Import comments: PDF from PDF-XChange / Acrobat, XFDF, markups.json' }),
             small('file-up', 'Export', null, { fam: 'manage', menu: () => [
-              { label: 'Annotated PDF – choose sheets…', run: () => void exportMarkups('pdf') },
+              { label: 'Annotated PDF – pages and bundles…', run: () => void exportMarkups('pdf') },
               { label: 'XFDF – choose sheets…', run: () => void exportMarkups('xfdf') },
-              { label: 'Flattened PDF – choose sheets…', run: () => void exportMarkups('flat') },
+              { label: 'Flattened PDF – pages and bundles…', run: () => void exportMarkups('flat') },
               null,
               { label: 'Save markups.json', run: () => void exportMarkups('json') },
               { label: 'Turn pinned comments into sticky notes', run: () => void pinsToStickyNotes() },

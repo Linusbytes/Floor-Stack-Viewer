@@ -2,6 +2,7 @@ import { APP_TITLE } from './appName.ts';
 import { canvasBox } from './canvasBox.ts';
 import './style.css';
 import './search/search.css';
+import './markup/binderDialog.css';
 import * as A from './actions.ts';
 import { aidClick, aidEscape3d, aidEscapeCrosshair, aidKey, initAids } from './aids.ts';
 import { clampWindow, normalisePicked } from './depth.ts';
@@ -30,6 +31,7 @@ import { gotoIssueId, initIssues, makeIssue, renderIssues, showIssue } from './i
 import { initComments, renderComments } from './markup/commentsUi.ts';
 import { initMeasurePanel } from './markup/measurePanel.ts';
 import { bbox } from './markup/model.ts';
+import { standaloneStem } from './markup/binderPlan.ts';
 import { exportStem, importMarkups } from './markup/io.ts';
 import { bindNav, gotoBox, gotoMarkup } from './markup/nav.ts';
 import { MK, byId, loadMarkups, onMarkups, selectedMarkups } from './markup/store.ts';
@@ -293,7 +295,10 @@ function initMarkupUi(renderer: Renderer, canvas: HTMLCanvasElement): void {
 function dropFiles(files: File[]): void {
   const stem = (n: string) => n.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/(?:[ _-]*(?:comments?|flattened|markups?)|\s*\(\d+\))+$/i, '').toLowerCase();
   const known = new Set(S.project.sheets.map((s) => stem(s.source)));
-  for (const sheet of S.project.sheets) known.add(exportStem(sheet, S.project.sheets).toLowerCase());
+  for (const sheet of S.project.sheets) {
+    known.add(exportStem(sheet, S.project.sheets).toLowerCase());
+    known.add(standaloneStem(sheet).toLowerCase());
+  }
   const comments = files.filter((x) => /\.(xfdf|json)$/i.test(x.name) || (/\.pdf$/i.test(x.name) && known.has(stem(x.name))));
   const drawings = files.filter((x) => !comments.includes(x) && isDrawingFile(x));
   if (comments.length) void importMarkups(comments);

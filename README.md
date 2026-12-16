@@ -445,5 +445,35 @@ straight away. To share them, **Export notes.json** and put it in `public/projec
 *Import…* loads a file (it replaces what is shown), *Revert* reloads the project file. The file is
 optional.
 
-The PDF export is what is on screen (ghosts, risers, pins) on landscape A3 at up to 3× screen
-resolution, with a footer line: project, focus level, ghost levels, sheet sets, zoom, date.
+### Export pages from a PDF binder
+
+1. Open **File → Export annotated PDF** to keep review items editable, or **Export flattened PDF**
+   to draw visible review items onto the page. Both use the original PDF page sizes and artwork.
+2. Pick a source binder, or use **All PDF sources** to combine drawings from different files.
+   Tick individual pages, use **With edits**, **Unedited**, **This floor** or **All**, or enter
+   original page numbers such as `1, 3, 5, 7, 9` or `2, 6–8` for a single binder. Only pages added
+   to this stack are available. **With edits** counts current exportable markups and pins,
+   including imported comments. It does not track the history of deleted items.
+3. For **Selected pages**, choose **One combined PDF** or **Separate PDFs**. For **Remaining pages**,
+   leave them out, combine them in a second PDF, or save one PDF per page. Check the filenames
+   and page count before exporting. Each source keeps its original page order. With several
+   sources, **Order by floor** puts the drawings of one floor together. A combined PDF gets a
+   bookmark for each page with its level, sheet set and drawing name.
+
+For example, select five odd pages in a ten-page binder, keep **One combined PDF**, and set
+**Remaining pages** to **Separate PDFs**. You get one five-page review and five single-page PDFs.
+Choose a fresh folder for multiple files. Browsers without a folder picker offer one ZIP.
+Save copies under new names to keep your original files.
+
+Use **File → Import comments** in the original stack to bring back a reviewed PDF. Each exported
+page carries its original filename, sheet ID and page number. Where available, a SHA-256 digest
+checks that the source drawing is the same revision. Automatic routing requires those page records
+to survive the external editor. Selecting a subset of authors leaves other authors' work intact.
+
+Exports create new documents. The source's own bookmarks, metadata and links to omitted pages are
+excluded. Flattening applies to viewer markups and pins. Other source annotations may remain
+interactive. Use static, unsigned, unencrypted copies for PDFs with signatures, forms, attachments
+or unsupported interactive actions. XFDF export still references original page numbers.
+
+The separate A3 export captures the current view with ghosts, risers and pins at up to 3× screen
+resolution. Its footer lists the project, focus level, ghost levels, sheet sets, zoom and date.

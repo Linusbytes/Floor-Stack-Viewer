@@ -75,20 +75,26 @@ async function checkReview(data) {
   window.__pdfs = [];
   window.showDirectoryPicker = async () => ({
     name: 'mock',
-    getFileHandle: async (name) => ({
+    getFileHandle: async (name, opts) => {
+      if (!opts?.create) throw new DOMException('missing', 'NotFoundError');
+      return { name, getFile: async () => ({ size: 0 }),
       createWritable: async () => ({
         write: async (blob) => name.endsWith('.pdf')
           ? window.__pdfs.push({ name, data: Array.from(new Uint8Array(await blob.arrayBuffer())) })
           : writes.push([name, (await blob.text()).match(/page="([0-9]+)"/)?.[1]]),
         close: async () => {},
       }),
-    }),
+      };
+    },
   });
   const go = async (label = 'Export XFDF') => {
     q('.rfile').click();
     all('.smenu button').find((e) => e.textContent.includes(label)).click();
     await until(() => q('.imp-pop button.on'));
-    q('.imp-pop .quick button:nth-child(2)').click();
+    if (q('.bp-chosen')) {
+      q('.bp-chosen').value = 'individual';
+      q('.bp-chosen').dispatchEvent(new Event('change'));
+    } else q('.imp-pop .quick button:nth-child(2)').click();
     q('.imp-pop button.on').click();
   };
   await go();
@@ -159,10 +165,10 @@ try {
   for (const [i, { name, data }] of pdfs.entries()) {
     const result = await PDFDocument.load(Uint8Array.from(data));
     const counts = result.getPages().map((page) => page.node.Annots()?.size() ?? 0);
-    assert.deepEqual(counts, i === 0 ? [1, 0] : i === 1 ? [0, 1] : [0, 0], name);
-    if (i >= 2) assert.ok(result.getPage(i - 2).node.Contents(), name);
+    assert.deepEqual(counts, i < 2 ? [1] : [0], name);
+    if (i >= 2) assert.ok(result.getPage(0).node.Contents(), name);
   }
-  console.log('Verified filtered XLSX with thumbnail and both pages of all four PDF outputs');
+  console.log('Verified filtered XLSX and four standalone PDF pages including both flattened copies');
   assert.equal(r.pages, 32);
   assert.equal(r.added, 0);
   assert.equal(r.alerts.length, 1);
