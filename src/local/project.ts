@@ -10,6 +10,7 @@ import type { Project, SheetAlign, SheetInfo, SheetSet } from '../types.ts';
 import { forgetView3dPreview } from '../view3d.ts';
 import { drawingTransaction, idb, persist } from './db.ts';
 import { insertAt } from './guess.ts';
+import type { FileOrigin } from './pathText.ts';
 import { dropLocal, registerLocal, setLocalProject } from './localsheets.ts';
 
 export interface LocalRecord {
@@ -25,6 +26,8 @@ export interface LocalRecord {
   align?: SheetAlign;
   /** key (in 'files') of the file as it was given, whose comments are still to be read as markups (comments.ts) */
   comments?: string;
+  /** the file on the user's computer (paths.ts) */
+  file?: FileOrigin;
   added: number;
 }
 
@@ -37,6 +40,7 @@ export interface NewSheet {
   set?: SheetSet;
   /** the file as it was given, when `blob` is a copy without its comments: they are read from this as markups */
   comments?: Blob;
+  origin?: FileOrigin;
 }
 
 const records = new Map<string, LocalRecord>();
@@ -111,6 +115,8 @@ export async function mergeLocal(project: Project): Promise<number> {
   for (const rec of recs) {
     const blob = blobs.get(rec.fileKey);
     if (!blob) continue; // the file is gone (storage cleared): the sheet cannot be drawn
+    // added before locations were kept. Its size is left out: the copy stored may have had its comments taken out
+    if (!rec.file && blob instanceof File) rec.file = { name: blob.name, modified: blob.lastModified };
     place(project, rec, blob);
     n++;
   }
@@ -239,7 +245,7 @@ async function storeDrawings(name: string, list: NewSheet[], fresh: boolean): Pr
   const rows = list.map((n, i): LocalRecord => {
     const had = fresh ? undefined : S.project.sheets.find((s) => s.id === n.sheet.id);
     return {
-      project: name, sheet: { ...n.sheet }, fileKey: n.fileKey, kind: n.kind, set: n.set, added: now + i,
+      project: name, sheet: { ...n.sheet }, fileKey: n.fileKey, kind: n.kind, set: n.set, file: n.origin, added: now + i,
       comments: n.comments ? n.fileKey + '|comments' : undefined,
       replaces: !fresh && (replaced.has(n.sheet.id) || (!!had && !had.local)) || undefined,
       align: fresh ? undefined : S.alignment.sheets[n.sheet.id],
@@ -267,6 +273,22 @@ async function storeDrawings(name: string, list: NewSheet[], fresh: boolean): Pr
     }
   });
   return rows;
+}
+
+/** Keeps where files are on this computer, by file key: every page of a file shares it. */
+export async function saveOrigins(changes: Map<string, Partial<FileOrigin>>): Promise<void> {
+  const next = new Map<string, FileOrigin>();
+  for (const r of records.values()) {
+    const change = changes.get(r.fileKey);
+    if (change && r.file) next.set(r.fileKey, { ...r.file, ...change });
+  }
+  await drawingTransaction((all, sheets) => {
+    for (const r of all) {
+      const file = next.get(r.fileKey);
+      if (file) sheets.put({ ...r, file }, keyOf(r.project, r.sheet.id));
+    }
+  });
+  for (const r of records.values()) if (next.has(r.fileKey)) r.file = next.get(r.fileKey);
 }
 
 /** Called only after the imported comments are durable. Shared originals stay until the last page succeeds. */

@@ -3,6 +3,7 @@ import { canvasBox } from './canvasBox.ts';
 import './style.css';
 import './search/search.css';
 import './markup/binderDialog.css';
+import './local/paths.css';
 import * as A from './actions.ts';
 import { aidClick, aidEscape3d, aidEscapeCrosshair, aidKey, initAids } from './aids.ts';
 import { clampWindow, normalisePicked } from './depth.ts';
@@ -47,6 +48,7 @@ import { initLineWeights, lineWeightsKey } from './lineWeights.ts';
 import { autoAlign, snapAlign } from './align/auto.ts';
 import { bindPictures, localProjectNames, mergeLocal, restoreLocalAlign } from './local/project.ts';
 import { bringPending, followAlignment } from './local/comments.ts';
+import { findNew } from './local/paths.ts';
 import * as St from './state.ts';
 import { addDrawings, alignAdded, isDrawingFile } from './local/upload.ts';
 import { localLog } from './local/localsheets.ts';
@@ -180,6 +182,7 @@ async function boot(): Promise<void> {
   if (await Notes.loadNotes()) stale = true; // bookmarks and comments (notes.json may not exist)
   if (await loadMarkups(A.fetchText)) stale = true; // markups and issues (markups.json may not exist)
   followAlignment(); // markups of added drawings move with them when they are aligned
+  setTimeout(() => void findNew(), 3000); // a new stack opens by a page load: its files are looked for now
   void bringPending(); // comments inside the PDFs a new stack was made from
 
   const canvas = document.getElementById('view') as HTMLCanvasElement;

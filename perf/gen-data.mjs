@@ -95,6 +95,7 @@ if (what.includes('big')) {
   rmSync(big, { recursive: true, force: true });
   mkdirSync(join(big, 'tools'), { recursive: true });
   copyFileSync(join(app, 'tools', 'serve.mjs'), join(big, 'tools', 'serve.mjs')); // the same server, byte for byte
+  copyFileSync(join(app, 'tools', 'local-files.mjs'), join(big, 'tools', 'local-files.mjs')); // which it imports
   cpSync(join(app, 'dist'), join(big, 'dist'), { recursive: true });
   const bp = join(big, 'public', 'project');
   cpSync(proj, bp, { recursive: true });

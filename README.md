@@ -445,6 +445,19 @@ straight away. To share them, **Export notes.json** and put it in `public/projec
 *Import…* loads a file (it replaces what is shown), *Revert* reloads the project file. The file is
 optional.
 
+### Where an added drawing is on your computer
+
+**File > File locations** lists every file added in this browser with its full path. **Copy file path**
+or **Copy folder**, then paste it in the File Explorer address bar. The folder button on a row of the
+Drawings list copies that file's path.
+
+- Viewer running on your own computer: the paths are found after adding, by name, size and date, in
+  Downloads, Desktop, Documents, Pictures and OneDrive. For other places set `FSV_FILE_ROOTS`, for
+  example `Z:\Projects;D:\Drawings`. With several identical copies you choose the one you use.
+- Viewer on a website: a browser does not tell a page where a file is. In File Explorer select the
+  files, press Ctrl+Shift+C and paste in the window once.
+
+The paths stay in this browser and are not part of any export.
 ### Export pages from a PDF binder
 
 1. Open **File → Export annotated PDF** to keep review items editable, or **Export flattened PDF**

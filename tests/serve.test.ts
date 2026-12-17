@@ -32,6 +32,7 @@ test('serve: caching, 304 answers, gzip, and nothing stale', async () => {
   const port = 20000 + Math.floor(Math.random() * 20000);
   fs.mkdirSync(path.join(tmp, 'tools'), { recursive: true });
   fs.copyFileSync(path.join(repoRoot, 'tools', 'serve.mjs'), path.join(tmp, 'tools', 'serve.mjs'));
+  fs.copyFileSync(path.join(repoRoot, 'tools', 'local-files.mjs'), path.join(tmp, 'tools', 'local-files.mjs'));
   const html = '<!doctype html><title>t</title>' + '<p>plan</p>'.repeat(200);
   const js = 'export const answer = 42;\n'.repeat(400);
   const pdf = Buffer.from('%PDF-1.7\n' + 'x'.repeat(5000));

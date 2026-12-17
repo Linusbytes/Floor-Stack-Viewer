@@ -16,6 +16,7 @@ import { autoAlign, snapAlign } from './align/auto.ts';
 import { discardDrawings } from './local/discard.ts';
 import { localRecords, removeLocalSheet } from './local/project.ts';
 import { addDrawings } from './local/upload.ts';
+import { pathButton, showFileLocations } from './local/paths.ts';
 import { importMarkups } from './markup/io.ts';
 import { shapePath } from './renderer.ts';
 import {
@@ -670,6 +671,7 @@ function renderDrawings(): HTMLElement {
       h('td', null, box),
       h('td', null, r.sheet.level), h('td', { title: r.sheet.source + (r.replaces ? ' – stands in for the project’s own sheet' : '') }, r.sheet.id, r.replaces ? h('span', { class: 'dim' }, ' ⟳') : null),
       h('td', { class: 'dim' }, S.project.sets.find((s) => s.id === r.sheet.set)?.name ?? r.sheet.set),
+      h('td', null, pathButton(r)),
       h('td', null, h('button', { class: 'btn mini', title: r.replaces ? 'Remove this file: the project’s own sheet comes back' : 'Remove this drawing from the stack', onclick: (e: Event) => { e.stopPropagation(); if (confirm(`Remove ${r.sheet.id} (${r.sheet.source})?`)) removeLocalSheet(r.sheet.id); } }, '✕')));
   });
   sync();
@@ -679,11 +681,12 @@ function renderDrawings(): HTMLElement {
     h('summary', null, recs.length ? `Drawings (${recs.length})` : 'Drawings'),
     recs.length
       ? h('table', { class: 'sheets dwg' },
-          h('thead', null, h('tr', null, h('th', null, all), h('th', { colspan: 4, class: 'dim' }, 'tick to discard several'))),
+          h('thead', null, h('tr', null, h('th', null, all), h('th', { colSpan: 5, class: 'dim' }, 'tick to discard several'))),
           h('tbody', null, ...rows))
       : h('p', { class: 'hint' }, 'Add your own PDFs or pictures of drawings: they are placed on their level and aligned automatically. They stay in this browser.'),
     h('div', { class: 'buttons' },
       btn('Add drawings…', () => void addDrawings(undefined, { asComments: (fs) => void importMarkups(fs) }), { title: 'PDFs or pictures (Ctrl+O), or drop them on the plan' }),
+      recs.length ? btn('File locations…', showFileLocations, { title: 'Where these files are on your computer: copy a path for File Explorer' }) : null,
       recs.length ? some : null,
       recs.length ? btn(`Discard all (${recs.length})`, () => void discardDrawings(recs.map((r) => r.sheet.id), 'every drawing added in this browser'), { title: 'Removes every drawing added in this browser, at once' }) : null),
   );

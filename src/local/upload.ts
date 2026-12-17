@@ -13,6 +13,7 @@ import type { SheetInfo, SheetSet } from '../types.ts';
 import { guessLevel, guessScale, guessSet, matchKnown, setNameFor, sheetIdFor } from './guess.ts';
 import { TILE, dropPrewarm, maxLevelFor, prewarm, releaseUrl, retainUrl, warmLocal } from './localsheets.ts';
 import { addLocalSheets, storeForProject, type NewSheet } from './project.ts';
+import { findNew } from './paths.ts';
 import { bringPending, cleanCopy, countEditable, trackSheet } from './comments.ts';
 
 const ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff';
@@ -399,6 +400,7 @@ function build(choice: Choice): NewSheet[] {
   const allSets = new Set(live ? S.project.sets.map((s) => s.id) : []);
   const out: NewSheet[] = [];
   const fileKeys = new Map<File, string>();
+  const batch = Date.now();
   for (const r of choice.rows) {
     const level = matchKnown(r.level, [...levels, ...out.map((o) => o.sheet.level)]);
     let set: SheetSet | undefined;
@@ -423,12 +425,13 @@ function build(choice: Choice): NewSheet[] {
     };
     // comments left in the picture: the file as it was given is the drawing
     const file = r.orig && !choice.comments ? r.orig : r.file;
+    const given = r.orig ?? r.file; // as it is on the user's disk
     let fileKey = fileKeys.get(file);
     if (!fileKey) {
       fileKey = 'upload-' + Array.from(crypto.getRandomValues(new Uint32Array(4)), (v) => v.toString(16).padStart(8, '0')).join('');
       fileKeys.set(file, fileKey);
     }
-    out.push({ sheet, blob: file, kind: r.kind, fileKey, fileName: file.name, set, ...(r.orig && choice.comments && r.notes ? { comments: r.orig } : {}) });
+    out.push({ sheet, blob: file, kind: r.kind, fileKey, fileName: file.name, set, origin: { name: given.name, size: given.size, modified: given.lastModified, batch }, ...(r.orig && choice.comments && r.notes ? { comments: r.orig } : {}) });
   }
   return out;
 }
@@ -490,7 +493,7 @@ export async function addDrawings(given?: File[], opts: { standalone?: boolean; 
     emit('render', 'rail', 'panels');
     const n = sheets.length;
     toast(`Added ${n} drawing${n > 1 ? 's' : ''}` + (choice.place === 'auto' ? ' · placing…' : ''));
-    void placeAdded(sheets, had, choice);
+    void placeAdded(sheets, had, choice).finally(() => void findNew());
   } catch (err) {
     console.warn('Add drawings failed', err);
     alert('Could not add drawings. Keep your original files and try again.\n' + (err instanceof Error ? err.message : String(err)));

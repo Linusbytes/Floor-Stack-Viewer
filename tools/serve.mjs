@@ -20,6 +20,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { handleLocalFiles } from './local-files.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const project = path.join(root, 'public', 'project');
@@ -95,6 +96,7 @@ if (!fs.existsSync(path.join(dist, 'index.html'))) {
 }
 
 const server = http.createServer((req, res) => {
+  if (handleLocalFiles(req, res)) return; // where added drawings are on this computer
   let rel;
   try {
     rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);

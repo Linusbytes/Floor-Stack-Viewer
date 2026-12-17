@@ -1,0 +1,33 @@
+/* File locations (local/paths.ts) */
+dialog.imp-pop.fl {
+  position: fixed; inset: 0; margin: auto; transform: none; width: min(780px, calc(100vw - 28px)); max-width: none; max-height: calc(100dvh - 32px);
+  padding: 0; gap: 0; color: var(--text-primary); background: var(--surface-panel); border: 1px solid var(--border-card); border-radius: 6px;
+  font: 13px/1.4 'Segoe UI', system-ui, sans-serif; box-shadow: 0 12px 50px #0004;
+}
+dialog.imp-pop.fl:not([open]) { display: none; }
+.fl::backdrop { background: rgb(21 30 40 / 36%); }
+.fl header, .fl .fl-set, .fl .buttons { padding: 12px 20px; }
+.fl h2 { font-size: 18px; margin: 0 0 3px; font-weight: 600; }
+.fl .fl-note { font-size: 12px; color: var(--text-secondary); }
+.fl .fl-warn { font-size: 12px; color: var(--bad); }
+.fl .fl-list { border-block: 1px solid var(--border-hairline); overflow: auto; min-height: 90px; max-height: 46dvh; }
+.fl .fl-list > p { padding: 12px 20px; margin: 0; }
+.fl .fl-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 20px; border-bottom: 1px solid var(--border-hairline); }
+.fl .fl-file { overflow-wrap: anywhere; }
+.fl .fl-file > b { margin-right: 8px; }
+.fl .fl-path { font-size: 12px; user-select: all; }
+.fl .fl-btns { display: flex; gap: 6px; }
+.fl .fl-pick, .fl .fl-paste { font: inherit; color: var(--text-primary); background: var(--surface-panel); border: 1px solid var(--border-input); border-radius: 3px; padding: 5px 7px; }
+.fl .fl-pick { margin-top: 4px; max-width: 100%; }
+.fl .fl-paste { display: block; width: 100%; margin: 6px 0 4px; resize: vertical; }
+.fl .buttons { margin: 0; gap: 8px; align-items: center; border-top: 1px solid var(--border-hairline); }
+.fl .fl-said { flex: 1; min-width: 0; font-size: 12px; overflow-wrap: anywhere; text-align: left; }
+.fl .pb { height: 28px; padding: 0 9px; white-space: nowrap; }
+.fl :disabled { opacity: .55; cursor: default; }
+@media (max-width: 620px) {
+  .fl .fl-row { grid-template-columns: 1fr; }
+  .fl .buttons { flex-wrap: wrap; }
+  .fl .fl-said { flex-basis: 100%; }
+}
+.btn.dwg-path { padding: 0 4px; }
+.btn.dwg-path.none { opacity: .4; }

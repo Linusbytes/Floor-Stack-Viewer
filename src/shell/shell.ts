@@ -11,6 +11,7 @@ import * as A from '../actions.ts';
 import { exportMarkups, importMarkups } from '../markup/io.ts';
 import { MK, onMarkups, redoMarkup, scaleText, sheetAt, undoMarkup } from '../markup/store.ts';
 import { addedIds, addedIdsOf, clearPickedStacks, discardDrawings, pickedStacks, togglePickedStack } from '../local/discard.ts';
+import { showFileLocations } from '../local/paths.ts';
 import { addDrawings } from '../local/upload.ts';
 import { openSearch } from '../search/searchUi.ts';
 import { currentTab, showTab, type Tab } from '../sideTabs.ts';
@@ -184,6 +185,7 @@ function fileMenu(): MenuItem[] {
   return [
     { head: 'Drawings' },
     { label: 'Add drawings…', key: 'Ctrl+O', icon: 'folder-open', fam: 'nav', run: addDwg },
+    { label: 'File locations…  (copy paths)', run: showFileLocations },
     { label: addedIds().length ? `Discard all added drawings (${addedIds().length})…` : 'Discard all added drawings', disabled: !addedIds().length, run: () => void discardDrawings(addedIds(), 'every drawing added in this browser') },
     null,
     { head: 'Comments' },
