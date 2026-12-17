@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { folderOf, joinPath, nameOf, readPaths, settle } from '../src/local/pathText.ts';
 // @ts-ignore plain JavaScript
-import { handleLocalFiles, locateFiles, readRequest } from '../tools/local-files.mjs';
+import { handleLocalFiles, locateFiles, readRequest, reveal, revealCommand } from '../tools/local-files.mjs';
 
 test('paths pasted from Explorer: quotes, several lines, network drives, file links and folders', () => {
   assert.deepEqual(readPaths('"C:\\From Full List, ACMV\\1. ASTAR\\L3 (rev B).pdf"\r\n"\\\\server\\share\\L4.PDF"\r\n'),
@@ -73,7 +73,8 @@ test('the search reports every exact copy and no file of another size or date', 
 test('only the viewer page on this computer gets an answer', async () => {
   const t = await tree();
   const file = await t.put(['L3.pdf'], 'same');
-  const server = http.createServer((req, res) => { if (!handleLocalFiles(req, res, [t.root])) res.writeHead(404).end(); });
+  const shown: string[] = [];
+  const server = http.createServer((req, res) => { if (!handleLocalFiles(req, res, [t.root], async (f: string) => (shown.push(f), 'shown'))) res.writeHead(404).end(); });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as { port: number }).port;
   const host = `127.0.0.1:${port}`;
@@ -94,6 +95,12 @@ test('only the viewer page on this computer gets an answer', async () => {
     assert.equal((await send({ Origin: 'null' })).code, 403);
     assert.equal((await send({ Host: 'evil.example', Origin: 'http://evil.example' })).code, 403, 'a name pointed at this computer');
     assert.equal((await send({ 'Content-Type': 'text/plain' })).code, 403);
+    const open = JSON.stringify({ reveal: file });
+    assert.equal((await send({ Origin: 'https://evil.example' }, 'POST', open)).code, 403);
+    assert.equal((await send({}, 'POST', JSON.stringify({ reveal: 'relative.pdf' }))).code, 400);
+    assert.deepEqual(shown, []);
+    assert.deepEqual(JSON.parse((await send({}, 'POST', open)).text), { result: 'shown' });
+    assert.deepEqual(shown, [file]);
     assert.equal((await send({}, 'GET')).code, 405);
     assert.equal((await send({}, 'POST', '{')).code, 400);
     assert.equal((await send({}, 'POST', body, '/other')).code, 404);
@@ -107,4 +114,17 @@ test('a request cannot name a file outside the folders looked in', () => {
   for (const name of ['..', '..\\x.pdf', 'a/b.pdf', '', 'x\0.pdf']) assert.throws(() => readRequest(JSON.stringify({ files: [{ name, modified: 1 }] })));
   const r = readRequest(JSON.stringify({ files: [{ name: 'a.pdf', modified: 1, path: 'relative.pdf' }], folders: ['relative', 5] }));
   assert.deepEqual(r, { files: [{ name: 'a.pdf', modified: 1 }], folders: [], search: false });
+});
+
+test('showing a file selects it and never runs it', async () => {
+  const win = revealCommand('C:\\From Full List, ACMV\\1. ASTAR\\L3 & (b).pdf', 'win32')!;
+  assert.match(win.exe, /\\explorer\.exe$/i);
+  assert.deepEqual(win.args, ['/select,"C:\\From Full List, ACMV\\1. ASTAR\\L3 & (b).pdf"']);
+  assert.equal(revealCommand('C:\\a".pdf', 'win32'), null, 'a quote cannot end the argument');
+  assert.deepEqual(revealCommand('/Users/me/a.pdf', 'darwin')!.args, ['-R', '/Users/me/a.pdf']);
+  assert.equal(revealCommand('/home/me/a.pdf', 'linux'), null);
+  let started = 0;
+  assert.equal(await reveal(join(tmpdir(), 'fsv-no-such-file.pdf'), () => { started++; }), 'gone');
+  assert.equal(await reveal(tmpdir(), () => { started++; }), 'gone', 'a folder is not a drawing');
+  assert.equal(started, 0);
 });

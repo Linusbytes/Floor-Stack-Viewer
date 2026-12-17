@@ -445,16 +445,29 @@ straight away. To share them, **Export notes.json** and put it in `public/projec
 *Import…* loads a file (it replaces what is shown), *Revert* reloads the project file. The file is
 optional.
 
+### Saved stacks
+
+Every stack is saved in the browser as you work. **File > Saved stacks** lists them, latest first: click
+one to continue on the same floor, zoom and sheet sets, with its markups. A viewer without a project of
+its own starts with the stack used last.
+
+**Save to File Explorer** saves a small file for a stack. Double-click it to open the stack. It holds the
+address, not the drawings, so it works on the computer and in the browser where the stack was made; that
+has to be the default browser. If the viewer runs on your own computer, it must be started (start.bat):
+the file waits for it. Clearing the browser's site data removes the stacks, so keep the original drawings
+and save the markups (File > Save markups.json).
+
 ### Where an added drawing is on your computer
 
-**File > File locations** lists every file added in this browser with its full path. **Copy file path**
-or **Copy folder**, then paste it in the File Explorer address bar. The folder button on a row of the
-Drawings list copies that file's path.
+**File > File locations** lists every file added in this browser with its full path. On your own
+computer **Open folder** opens File Explorer with the file selected, and so does the folder button on
+a row of the Drawings list. **Copy file path** gives the path for the File Explorer address bar.
 
 - Viewer running on your own computer: the paths are found after adding, by name, size and date, in
   Downloads, Desktop, Documents, Pictures and OneDrive. For other places set `FSV_FILE_ROOTS`, for
   example `Z:\Projects;D:\Drawings`. With several identical copies you choose the one you use.
-- Viewer on a website: a browser does not tell a page where a file is. In File Explorer select the
+- Viewer on a website: a browser does not tell a page where a file is, nor let it open a folder, so
+  there the buttons copy the file or folder path. In File Explorer select the
   files, press Ctrl+Shift+C and paste in the window once.
 
 The paths stay in this browser and are not part of any export.

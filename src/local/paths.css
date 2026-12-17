@@ -31,3 +31,13 @@ dialog.imp-pop.fl:not([open]) { display: none; }
 }
 .btn.dwg-path { padding: 0 4px; }
 .btn.dwg-path.none { opacity: .4; }
+
+/* Saved stacks (local/savedStacks.ts): the same window */
+.ss .ss-row { padding: 0 20px 0 0; }
+.ss-open { display: grid; gap: 1px; padding: 10px 12px 10px 20px; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.ss-open:hover, .ss-open:focus-visible { background: var(--state-hover-bg); }
+.ss-open.now { box-shadow: inset 3px 0 0 var(--accent-brand); }
+.ss-start { display: grid; justify-self: stretch; margin-top: 16px; text-align: left; font: 13px/1.4 'Segoe UI', system-ui, sans-serif; }
+.ss-start > b { font-size: 13px; padding-bottom: 4px; }
+.ss-start .ss-row { padding: 0 8px 0 0; background: var(--surface-panel); }
+.ss-start .ss-open { padding-left: 8px; }

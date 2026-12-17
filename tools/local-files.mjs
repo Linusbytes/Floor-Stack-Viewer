@@ -1,10 +1,12 @@
 // Finds where an added drawing sits on this computer. A browser never tells a page the folder of a chosen
 // file, so the viewer asks this server (running on the same computer) for files of that name, size and date.
 // Used by tools/serve.mjs and the dev server (vite.config.ts). It only answers the viewer's own page on this
-// computer, and only reports paths and whether they match: it never reads, changes or sends a file.
+// computer. It reports paths and whether they match, and shows a file in File Explorer: it never reads, changes,
+// sends or starts a file.
 //
 // Looks in Downloads, Desktop, Documents, Pictures and OneDrive. More folders (a project drive, say):
 //   set FSV_FILE_ROOTS=Z:\Projects;D:\Drawings
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,6 +82,28 @@ export async function locateFiles({ files, folders = [], search = false }, roots
   return { files: out, partial };
 }
 
+/** The program that shows a file selected in its folder, or null where there is none. No shell reads the path. */
+export function revealCommand(file, platform = process.platform) {
+  if (/["\0\r\n]/.test(file)) return null;
+  // Explorer wants the path in quotes of its own after the comma: folder names can hold commas and spaces
+  if (platform === 'win32') return { exe: path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe'), args: [`/select,"${path.win32.normalize(file)}"`], verbatim: true };
+  if (platform === 'darwin') return { exe: '/usr/bin/open', args: ['-R', file], verbatim: false };
+  return null;
+}
+
+/** 'shown', 'gone' (no such file) or 'unsupported'. */
+export async function reveal(file, start = spawn) {
+  const st = await fs.stat(file).catch(() => null);
+  if (!st?.isFile()) return 'gone';
+  const c = revealCommand(file);
+  if (!c) return 'unsupported';
+  return new Promise((resolve) => {
+    const p = start(c.exe, c.args, { windowsVerbatimArguments: c.verbatim, detached: true, stdio: 'ignore' });
+    p.once('error', () => resolve('unsupported'));
+    p.once('spawn', () => { p.unref(); resolve('shown'); }); // Explorer's exit code says nothing useful
+  });
+}
+
 const loopback = (a) => a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 
 /** Only the viewer's own page, opened on this computer: not another machine, and not another website in this browser. */
@@ -93,6 +117,10 @@ const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= ma
 
 export function readRequest(body) {
   const j = JSON.parse(body);
+  if (j?.reveal !== undefined) {
+    if (!text(j.reveal, 4096) || !path.isAbsolute(j.reveal)) throw new Error('reveal');
+    return { reveal: j.reveal };
+  }
   if (!Array.isArray(j?.files) || j.files.length > 1000) throw new Error('files');
   const files = j.files.map((f) => {
     if (!text(f?.name, 260) || /[\\/]/.test(f.name) || f.name === '..' || !Number.isFinite(f.modified)) throw new Error('file');
@@ -108,7 +136,7 @@ export function readRequest(body) {
 }
 
 /** Answers a request for LOCAL_FILES_URL; returns false for any other address. */
-export function handleLocalFiles(req, res, roots) {
+export function handleLocalFiles(req, res, roots, show = reveal) {
   if (String(req.url).split('?')[0] !== LOCAL_FILES_URL) return false;
   const reply = (code, value) => {
     if (res.destroyed || res.writableEnded) return;
@@ -140,6 +168,7 @@ export function handleLocalFiles(req, res, roots) {
       return reply(400, { error: 'Bad request' });
     }
     try {
+      if (ask.reveal) return reply(200, { result: await show(ask.reveal) });
       reply(200, await locateFiles(ask, roots ?? (await defaultRoots()), { stopped: () => gone }));
     } catch {
       reply(500, { error: 'Search failed' });

@@ -44,6 +44,21 @@ async function ask(list: Entry[], folders: string[], search: boolean): Promise<A
   }
 }
 
+/** Opens File Explorer on this computer with the file selected. Returns what to tell the user. */
+async function openFolder(path: string): Promise<string> {
+  try {
+    const res = await fetch('/__local/files', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reveal: path }) });
+    const result = res.ok ? ((await res.json()) as { result?: string }).result : undefined;
+    if (result === 'shown') return 'Opened in File Explorer. If you do not see it, look in the taskbar.';
+    if (result === 'gone') return 'The file is not there now. It may have been moved or renamed: File › File locations can find it again.';
+  } catch {
+    /* below */
+  }
+  return (await copyText(folderOf(path)))
+    ? 'The folder could not be opened from here. Its path is copied: paste it in the File Explorer address bar.'
+    : `The folder could not be opened from here. It is ${folderOf(path)}`;
+}
+
 async function save(changes: Changes): Promise<void> {
   if (!changes.size) return;
   await saveOrigins(changes);
@@ -58,10 +73,13 @@ async function find(list: Entry[]): Promise<{ settled: number; choose: number; p
   // copies in folders already in use are offered first
   const mine = (p: string) => Number(used.some((d) => sameText(d, folderOf(p))));
   for (const f of a.files) f.found.sort((x, y) => mine(y) - mine(x));
+  // the search takes a while: a place set by hand (or a file removed) in the meantime stands
+  const now = new Map(entries().map((e) => [e.key, e.file.path]));
   const paths = settle(list.map((e, i) => ({ batch: e.file.batch, found: a.files[i].found })));
   const changes: Changes = new Map();
   list.forEach((e, i) => {
     const found = a.files[i].found;
+    if (!now.has(e.key) || now.get(e.key) !== e.file.path) return;
     if (paths[i]) changes.set(e.key, { path: paths[i], found: found.length > 1 ? found : undefined });
     else if (found.length) changes.set(e.key, { path: undefined, found });
   });
@@ -93,17 +111,18 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** The button on a row of the Drawings list. */
+/** The button on a row of the Drawings list: to the file's folder on this computer, else its path to the clipboard. */
 export function pathButton(rec: LocalRecord): HTMLElement | null {
   const file = rec.file;
   if (!file) return null;
   return el('button', {
     class: 'btn mini dwg-path' + (file.path ? '' : ' none'),
-    'aria-label': file.path ? `Copy the file path of ${rec.sheet.id}` : `Set the file location of ${rec.sheet.id}`,
-    title: file.path ? `Copy file path\n${file.path}` : 'File location not known yet. Click to set it.',
+    'aria-label': file.path ? `${onThisComputer() ? 'Open the folder' : 'Copy the file path'} of ${rec.sheet.id}` : `Set the file location of ${rec.sheet.id}`,
+    title: file.path ? `${onThisComputer() ? 'Open folder' : 'Copy file path'}\n${file.path}` : 'File location not known yet. Click to set it.',
     onclick: async (e: Event) => {
       e.stopPropagation();
       if (!file.path) return showFileLocations();
+      if (onThisComputer()) return toast(await openFolder(file.path));
       toast((await copyText(file.path)) ? 'File path copied. Paste it in the File Explorer address bar.' : `Could not copy. The path is ${file.path}`);
     },
   }, '📁');
@@ -130,6 +149,16 @@ export function showFileLocations(): void {
       say(ok ? 'Copied. Paste it in the File Explorer address bar and press Enter.' : 'The browser did not allow copying. Select the path and press Ctrl+C.');
       b.textContent = ok ? 'Copied' : label;
       setTimeout(() => (b.textContent = label), 1500);
+    };
+    return b;
+  };
+
+  const openButton = (path: string) => {
+    const b = el('button', { class: 'pb on', type: 'button', title: 'Opens File Explorer with this file selected' }, 'Open folder');
+    b.onclick = async () => {
+      b.disabled = true;
+      say(await openFolder(path));
+      b.disabled = false;
     };
     return b;
   };
@@ -163,8 +192,9 @@ export function showFileLocations(): void {
         el('div', { class: 'fl-file' }, el('b', null, levels.join(', ')), el('span', null, file.name), ...body),
         file.path
           ? el('div', { class: 'fl-btns' },
+              here ? openButton(file.path) : '',
               copyButton('Copy file path', file.path, 'Pasted in File Explorer, this opens the file'),
-              copyButton('Copy folder', folderOf(file.path), 'Pasted in File Explorer, this opens the folder'))
+              here ? '' : copyButton('Copy folder', folderOf(file.path), 'Pasted in File Explorer, this opens the folder'))
           : '');
     }));
   }
@@ -266,7 +296,7 @@ export function showFileLocations(): void {
   dialog.onkeydown = (e) => e.stopPropagation();
   dialog.append(
     el('header', null, el('h2', { id: 'fl-h' }, 'File locations'),
-      el('div', { class: 'fl-note' }, 'Where the drawings you added are on your computer. Copy a path and paste it in the File Explorer address bar. Kept only in this browser.')),
+      el('div', { class: 'fl-note' }, 'Where the drawings you added are on your computer. ' + (here ? 'Open the folder, or copy a path.' : 'Copy a path and paste it in the File Explorer address bar.') + ' Kept only in this browser.')),
     list,
     el('div', { class: 'fl-set' },
       el('div', null, el('b', null, 'Set locations'), el('span', { class: 'fl-note' }, ' In File Explorer, select the file or files, press Ctrl+Shift+C, then paste here. A folder path also works.')),

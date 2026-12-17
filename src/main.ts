@@ -46,9 +46,10 @@ import { alignMat, sheetsAt } from './state.ts';
 import { withPdf, sheetPdfUrl } from './pdfdocs.ts';
 import { initLineWeights, lineWeightsKey } from './lineWeights.ts';
 import { autoAlign, snapAlign } from './align/auto.ts';
-import { bindPictures, localProjectNames, mergeLocal, restoreLocalAlign } from './local/project.ts';
+import { bindPictures, mergeLocal, restoreLocalAlign } from './local/project.ts';
 import { bringPending, followAlignment } from './local/comments.ts';
 import { findNew } from './local/paths.ts';
+import { lastLocalStack, offerStacks, trackStack } from './local/savedStacks.ts';
 import * as St from './state.ts';
 import { addDrawings, alignAdded, isDrawingFile } from './local/upload.ts';
 import { localLog } from './local/localsheets.ts';
@@ -97,7 +98,7 @@ async function boot(): Promise<void> {
   if (!localName && !none) A.prefetchText(['project.json', 'alignment.json', 'register.csv', 'notes.json', 'markups.json']);
 
   const projText = localName || none ? null : await A.fetchText('project.json');
-  if (!projText && !localName && !tutorial && !q.has('project')) localName = (await localProjectNames()).filter((n) => n !== TUTORIAL_NAME)[0] ?? null;
+  if (!projText && !localName && !tutorial && !q.has('project')) localName = await lastLocalStack(TUTORIAL_NAME); // the stack worked on last
   const emptyProject = (name: string): Project => ({ name, dpi: 200, levels: [], sets: [], defaultSets: [], sheets: [] });
   const project = projText ? (JSON.parse(projText) as Project) : emptyProject(localName ?? 'My drawings');
   // everything stored is keyed by the project's name: the tutorial keeps its own settings, markups and drawings
@@ -108,7 +109,7 @@ async function boot(): Promise<void> {
   if (projText || localName) await mergeLocal(project); // drawings added in this browser, with the levels and sets they bring
   if (!project.sheets.length) {
     // nothing to show yet: offer to start from the user's own drawings
-    startScreen(projText ? '' : tutorial ? 'The tutorial’s sample drawings are not on this server.' : q.get('project') ? `No project found at ${base}project.json.` : '', !tutorial);
+    startScreen(projText ? '' : tutorial ? 'The tutorial’s sample drawings are not on this server.' : q.get('project') ? `No project found at ${base}project.json.` : q.get('local') ? `“${q.get('local')}” is not in this browser. Open it in the browser where it was made, or add its drawings here.` : '', !tutorial);
     return;
   }
 
@@ -200,6 +201,7 @@ async function boot(): Promise<void> {
   initOrient(canvas); // floor badge and colour legend, locator, scale bar
   initMarkupUi(renderer, canvas); // markup tools, comment list, issues, search, snapshot
   initLineWeights(null); // Ctrl+5 hairlines (the toggle is on the View tab)
+  trackStack(); // File > Saved stacks
   initShell(canvas); // title bar, ribbon, sheet-set tabs, status bar
   renderer.request();
   if (stale) toast('The project files changed on disk, so they replaced older unsaved local edits.');
@@ -375,7 +377,7 @@ function startScreen(note: string, offer = true): void {
   S.alignment = A.parseAlignment(null); // no sheets yet: the Add drawings dialog reads the reference sheet from it
   initStartShell(note); // title bar and a drop target; there is nothing yet for the ribbon to act on
   const stage = document.getElementById('stage')!;
-  if (offer) void offerPreset(stage.querySelector<HTMLElement>('.start-hint')).then(() => offerTutorial(stage.querySelector<HTMLElement>('.start-hint'))); // a link to the tutorial, when its sample is on this server
+  if (offer) void offerStacks(stage.querySelector<HTMLElement>('.start-hint')).then(() => offerPreset(stage.querySelector<HTMLElement>('.start-hint'))).then(() => offerTutorial(stage.querySelector<HTMLElement>('.start-hint'))); // a link to the tutorial, when its sample is on this server
   const go = (files?: File[]) => void addDrawings(files, { standalone: true });
   stage.style.cursor = 'pointer';
   stage.addEventListener('click', (e) => {

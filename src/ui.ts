@@ -686,7 +686,7 @@ function renderDrawings(): HTMLElement {
       : h('p', { class: 'hint' }, 'Add your own PDFs or pictures of drawings: they are placed on their level and aligned automatically. They stay in this browser.'),
     h('div', { class: 'buttons' },
       btn('Add drawings…', () => void addDrawings(undefined, { asComments: (fs) => void importMarkups(fs) }), { title: 'PDFs or pictures (Ctrl+O), or drop them on the plan' }),
-      recs.length ? btn('File locations…', showFileLocations, { title: 'Where these files are on your computer: copy a path for File Explorer' }) : null,
+      recs.length ? btn('File locations…', showFileLocations, { title: 'Where these files are on your computer: open the folder or copy a path' }) : null,
       recs.length ? some : null,
       recs.length ? btn(`Discard all (${recs.length})`, () => void discardDrawings(recs.map((r) => r.sheet.id), 'every drawing added in this browser'), { title: 'Removes every drawing added in this browser, at once' }) : null),
   );

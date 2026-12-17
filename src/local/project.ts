@@ -64,17 +64,6 @@ export function isLocalSheet(id: string): boolean {
   return records.has(id);
 }
 
-/** Names of the stacks made only of uploaded drawings (and of projects that have uploads). */
-export async function localProjectNames(): Promise<string[]> {
-  if (!idb.available) return [];
-  try {
-    const keys = await idb.keys('sheets', '');
-    return [...new Set(keys.map((k) => decodeURIComponent(k.slice(0, k.indexOf('/')))))];
-  } catch {
-    return [];
-  }
-}
-
 function place(project: Project, rec: LocalRecord, blob: Blob): SheetInfo {
   const sheet: SheetInfo = { ...rec.sheet };
   if (!project.levels.includes(sheet.level)) {
