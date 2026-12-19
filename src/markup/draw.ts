@@ -1,7 +1,7 @@
 // Draws markups on the plan (canvas in CSS px, called by the renderer) and
 // finds the markup under a point. Sizes in PDF points scale with the drawing,
 // like PDF-XChange: a 1 pt line is 1 pt on the printed sheet.
-import { S, emit, levelOpacity, levelSettings, levelTint } from '../state.ts';
+import { S, emit, levelOpacity, levelSettings, levelTint, sheetShown } from '../state.ts';
 import type { Pt } from '../types.ts';
 import { BOX_TYPES, CLOSED_TYPES, bbox, dashOf, polyArea, stampColour, type LineEnd, type Markup } from './model.ts';
 import { MK, byId, measureLabel } from './store.ts';
@@ -422,11 +422,12 @@ function frameOf(focus: number): Frame {
     const m = byId(id);
     if (m && filtered(m)) shownAnyway += id + ',';
   }
-  const key = [focus, MK.prefs.scope, MK.prefs.showAll, MK.prefs.hiddenAuthors.join(','), alphas.map((a) => a.toFixed(3)).join(','), shownAnyway, S.project.dpi].join('|');
+  const key = [focus, MK.prefs.scope, MK.prefs.showAll, MK.prefs.hiddenAuthors.join(','), alphas.map((a) => a.toFixed(3)).join(','), shownAnyway, S.project.dpi, S.settings.activeSets.join(',')].join('|');
   return { focus, alphas, tints, key };
 }
 
-const filtered = (m: Markup) => !!m.hidden || !MK.prefs.showAll || MK.prefs.hiddenAuthors.includes(m.author);
+// (a markup belongs to one drawing: it is not shown while that drawing's stack is switched off)
+const filtered = (m: Markup) => !!m.hidden || !MK.prefs.showAll || MK.prefs.hiddenAuthors.includes(m.author) || !sheetShown(m.sheet);
 
 function itemsOf(fr: Frame): Item[] {
   const li = new Map(S.levels.map((l, i) => [l, i]));

@@ -105,6 +105,7 @@ function renderBadge(): void {
     if (step) step.textContent = up ? '▲ up' : '▼ down';
     badge.classList.remove('flash', 'up', 'down');
     badge.classList.add('flash', up ? 'up' : 'down');
+    announceLevel(up);
     clearTimeout(flashTimer);
     flashTimer = window.setTimeout(() => {
       badge!.classList.remove('flash', 'up', 'down');
@@ -114,6 +115,39 @@ function renderBadge(): void {
   }
   lastFocus = S.focus;
 }
+
+// A floor change cross-fades the drawings, and two floors that look alike can change without being noticed.
+// So each change is announced in the middle of the plan: the new floor's name, large, with the way it moved,
+// sliding in from that side and fading out. One element, one compositor animation: no frame of the plan is drawn for it.
+let announce: HTMLElement | null = null;
+let announceAnim: Animation | null = null;
+function announceLevel(up: boolean): void {
+  if (!announce || !badge?.isConnected) return;
+  const n = S.levels.length;
+  announce.replaceChildren(
+    el('span', { class: 'lf-arrow' }, up ? '▲' : '▼'),
+    el('span', { class: 'lf-name' }, S.levels[S.focus]),
+    el('span', { class: 'lf-sub' }, `${up ? 'up' : 'down'} from ${S.levels[prevFocus] ?? ''} · floor ${S.focus + 1} of ${n}`));
+  announce.style.setProperty('--c', levelColour(S.focus));
+  announce.hidden = false;
+  announceAnim?.cancel();
+  const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const from = still ? 0 : up ? 46 : -46; // it comes from where the old floor went: up a floor slides upward
+  if (typeof announce.animate !== 'function') {
+    clearTimeout(announceTimer);
+    announceTimer = window.setTimeout(() => (announce!.hidden = true), 1100);
+    return;
+  }
+  announceAnim = announce.animate([
+    { opacity: 0, transform: `translate(-50%, calc(-50% + ${from}px)) scale(0.9)` },
+    { opacity: 1, transform: 'translate(-50%, -50%) scale(1)', offset: 0.14 },
+    { opacity: 1, transform: 'translate(-50%, -50%) scale(1)', offset: 0.7 },
+    { opacity: 0, transform: `translate(-50%, calc(-50% + ${-from / 3}px)) scale(1)` },
+  ], { duration: 1150, easing: 'ease-out' });
+  const mine = announceAnim;
+  mine.onfinish = () => { if (announceAnim === mine && announce) announce.hidden = true; };
+}
+let announceTimer = 0;
 
 /** N: back to the level viewed before this one. Flipping between two floors in place makes differences jump out. */
 export function flipBack(): void {
@@ -168,7 +202,8 @@ export function initOrient(canvas: HTMLCanvasElement): void {
   const stage = canvas.parentElement!;
   badge = el('div', { id: 'where', 'aria-live': 'polite' });
   bar = el('div', { id: 'scalebar', hidden: true, title: 'Length on site, from the drawing scale of the reference sheet' });
-  stage.append(badge, bar);
+  announce = el('div', { id: 'level-flash', hidden: true, 'aria-hidden': 'true' });
+  stage.append(badge, bar, announce);
   stage.classList.add('has-where'); // the badge replaces the plain level label
 
   let queued = false;

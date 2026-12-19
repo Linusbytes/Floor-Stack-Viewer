@@ -19,7 +19,7 @@ function lineCount(text: string, width: number, size: number): number {
  * box shows the text, for a flattened copy where a sticky note would only be an icon.
  */
 export function pinAsMarkup(c: Comment, readable = false): Markup | null {
-  const sh = sheetAt(c.level, [c.x, c.y]);
+  const sh = S.project.sheets.find((s) => s.id === c.sheet && s.level === c.level) ?? sheetAt(c.level, [c.x, c.y]);
   if (!sh) return null;
   const now = nowIso();
   const common = {

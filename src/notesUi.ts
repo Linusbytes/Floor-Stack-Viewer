@@ -118,7 +118,7 @@ function commentEditor(c: Comment): HTMLElement {
   return h(
     'div',
     { class: 'note-edit' },
-    h('p', { class: 'meta' }, `Comment on ${c.level}`, c.created ? ` · ${when(c.created)}` : '', ` · X ${c.x.toFixed(0)}  Y ${c.y.toFixed(0)}`),
+    h('p', { class: 'meta' }, `Comment on ${c.level}${c.sheet ? ` · ${c.sheet}` : ' · every stack'}`, c.created ? ` · ${when(c.created)}` : '', ` · X ${c.x.toFixed(0)}  Y ${c.y.toFixed(0)}`),
     area,
     h('div', { class: 'buttons' },
       check('Resolved', !!c.resolved, (v) => Notes.setResolved(c.id, v)),

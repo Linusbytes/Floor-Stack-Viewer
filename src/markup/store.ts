@@ -2,7 +2,7 @@
 // and persistence (this browser + markups.json in the project folder / saved by
 // the user). Geometry lives in model.ts; drawing in draw.ts; input in tools.ts.
 import { apply } from '../affine.ts';
-import { S, alignMat, emit, getAlign, hash, levelOpacity, levelSettings, sheetById, store, toast } from '../state.ts';
+import { S, alignMat, emit, getAlign, hash, levelOpacity, levelSettings, sheetById, sheetShown, sheetUnder, store, toast } from '../state.ts';
 import { idb } from '../local/db.ts';
 import type { Pt, SheetInfo } from '../types.ts';
 import {
@@ -379,6 +379,18 @@ export function touched(ids?: string[]): void {
   saveLocal();
   markupsChanged();
 }
+/**
+ * Markups changed with their drawing (it was put on another floor): saved and redrawn, with no undo step of
+ * their own, and the steps taken before are dropped (they would put the markups back on the old floor).
+ */
+export function markupsMoved(ids: string[]): void {
+  MK.undo.length = MK.redo.length = 0;
+  for (const id of ids) unsaved?.add(id);
+  MK.dirty = true;
+  MK.rev++;
+  saveLocal();
+  markupsChanged();
+}
 /** Marks markups as being edited: drawn afresh each frame, on top, until the plan settles. */
 export function heat(ids: string[]): void {
   let grew = false;
@@ -444,13 +456,7 @@ function sheetBox(sh: SheetInfo): [number, number, number, number] {
 
 /** The sheet of a level a point lies on: active sheet sets first, in project order. */
 export function sheetAt(level: string, p: Pt): SheetInfo | undefined {
-  const all = S.project.sheets.filter((s) => s.level === level);
-  const act = all.filter((s) => S.settings.activeSets.includes(s.set));
-  const inside = (s: SheetInfo) => {
-    const b = sheetBox(s);
-    return p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3];
-  };
-  return act.find(inside) ?? act[0] ?? all.find(inside) ?? all[0];
+  return sheetUnder(level, p);
 }
 
 function statedScale(sh: SheetInfo): number | undefined {
@@ -483,7 +489,7 @@ export function scaleText(sheetId: string | undefined): string {
 /** How strongly a markup is drawn for the current focus: 1 own level, faded on a ghost level (scope 'depth'), 0 hidden. */
 export function markupAlpha(m: Markup, focus: number): number {
   const sel = MK.selected.includes(m.id);
-  if (!sel && (m.hidden || !MK.prefs.showAll || MK.prefs.hiddenAuthors.includes(m.author))) return 0;
+  if (!sel && (m.hidden || !MK.prefs.showAll || MK.prefs.hiddenAuthors.includes(m.author) || !sheetShown(m.sheet))) return 0;
   const i = S.levels.indexOf(m.level);
   if (i < 0) return 0;
   if (i === focus) return levelSettings(i).visible ? 1 : 0;

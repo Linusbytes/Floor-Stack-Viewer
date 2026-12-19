@@ -343,6 +343,33 @@ export function sheetById(id: string | null): SheetInfo | undefined {
   return id ? S.project.sheets.find((s) => s.id === id) : undefined;
 }
 
+/**
+ * A comment or markup belongs to one drawing: is that drawing's stack (sheet set) shown? True for one that
+ * belongs to no drawing, or to a drawing that is no longer in the project (it is then shown as before).
+ */
+export function sheetShown(id: string | undefined): boolean {
+  if (!id) return true;
+  const sh = S.project.sheets.find((s) => s.id === id);
+  return !sh || S.settings.activeSets.includes(sh.set);
+}
+
+/**
+ * The drawing of a level a point lies on. Of the shown stacks the one lying on top wins, so with one stack
+ * shown a new comment goes to that stack's drawing; a level with nothing shown falls back to any drawing of it.
+ */
+export function sheetUnder(level: string, p: Pt): SheetInfo | undefined {
+  const all = S.project.sheets.filter((s) => s.level === level);
+  const order = layerOrder(level); // top first
+  const act = all.filter((s) => S.settings.activeSets.includes(s.set)).sort((a, b) => order.indexOf(a.set) - order.indexOf(b.set));
+  const inside = (s: SheetInfo) => {
+    const m = alignMat(s.id);
+    const cs = ([[0, 0], [s.width, 0], [0, s.height], [s.width, s.height]] as Pt[]).map((c) => apply(m, c));
+    const xs = cs.map((c) => c[0]), ys = cs.map((c) => c[1]);
+    return p[0] >= Math.min(...xs) && p[0] <= Math.max(...xs) && p[1] >= Math.min(...ys) && p[1] <= Math.max(...ys);
+  };
+  return act.find(inside) ?? act[0] ?? all.find(inside) ?? all[0];
+}
+
 /** Opacity of a ghost k floors from the focus, on the side above or below it (before the level's own opacity). */
 function ghostBase(k: number, above: boolean): number {
   const st = S.settings;

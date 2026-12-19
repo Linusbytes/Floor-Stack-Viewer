@@ -1,7 +1,7 @@
 // Bookmarks (saved views) and comments (notes pinned to a point on a level).
 // Model, notes.json persistence and the pin glyphs; the side panel is in notesUi.ts.
 import * as A from './actions.ts';
-import { S, emit, hash, levelOpacity, levelSettings, levelTint, saveSettings, store, toast } from './state.ts';
+import { S, emit, hash, levelOpacity, levelSettings, levelTint, saveSettings, sheetShown, sheetUnder, store, toast } from './state.ts';
 import type { Pt } from './types.ts';
 import { view3dOn } from './view3d.ts';
 
@@ -27,6 +27,8 @@ export interface Bookmark {
 export interface Comment {
   id: string;
   level: string;
+  /** the drawing it was pinned on: the pin shows while that drawing's stack is shown (none: on every stack, as pins made before this were) */
+  sheet?: string;
   /** building coordinates */
   x: number;
   y: number;
@@ -139,6 +141,7 @@ export function parseNotes(text: string | null, units = ''): NotesFile {
     if (!c || !fin(c.x) || !fin(c.y)) continue;
     const cm: Comment = { id: idOf(c.id, 'c'), level: str(c.level), x: c.x, y: c.y, text: str(c.text), created: str(c.created) };
     if (c.resolved === true) cm.resolved = true;
+    if (str(c.sheet)) cm.sheet = str(c.sheet);
     out.comments.push(cm);
   }
   return out;
@@ -358,6 +361,8 @@ export function togglePlacing(): void {
 export function addComment(p: Pt): Comment {
   const r = (v: number) => Math.round(v * 10) / 10;
   const c: Comment = { id: newId('c', N.comments), level: S.levels[S.focus], x: r(p[0]), y: r(p[1]), text: '', created: new Date().toISOString() };
+  const sh = sheetUnder(c.level, p);
+  if (sh) c.sheet = sh.id;
   N.comments.push(c);
   N.placing = false;
   N.selected = c.id;
@@ -407,6 +412,12 @@ export function gotoComment(id: string): void {
     S.view.y = port.height / 2 - c.y * S.view.zoom;
   }
   N.selected = id;
+  // its drawing's stack is switched on, so the pin is seen on the drawing it belongs to
+  const sh = S.project.sheets.find((s) => s.id === c.sheet);
+  if (sh && !S.settings.activeSets.includes(sh.set)) {
+    S.settings.activeSets = S.project.sets.map((s) => s.id).filter((x) => x === sh.set || S.settings.activeSets.includes(x));
+    emit('panels', 'rail');
+  }
   const i = S.levels.indexOf(c.level);
   if (i >= 0) A.setFocus(i);
   else toast(`Comment level "${c.level}" is not a level of this project`);
@@ -473,6 +484,7 @@ function pinAlpha(c: Comment, focus: number): number {
   const st = S.settings;
   if (!st.commentPins && c.id !== N.selected) return 0;
   if (c.resolved && !st.resolvedPins && c.id !== N.selected) return 0;
+  if (!sheetShown(c.sheet) && c.id !== N.selected) return 0;
   const i = S.levels.indexOf(c.level);
   if (i < 0) return 0;
   if (i === focus) return levelSettings(i).visible ? 1 : 0;

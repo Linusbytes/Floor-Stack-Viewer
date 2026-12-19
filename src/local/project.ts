@@ -9,7 +9,9 @@ import { S, defaultTint, emit, onAlignSaved, rebuildRisers, saveAlignmentLocal, 
 import type { Project, SheetAlign, SheetInfo, SheetSet } from '../types.ts';
 import { forgetView3dPreview } from '../view3d.ts';
 import { drawingTransaction, idb, persist } from './db.ts';
-import { insertAt } from './guess.ts';
+import { insertAt, matchKnown } from './guess.ts';
+import { MK, markupsMoved } from '../markup/store.ts';
+import { N, notesChanged, saveNotesLocal } from '../notes.ts';
 import type { FileOrigin } from './pathText.ts';
 import { dropLocal, registerLocal, setLocalProject } from './localsheets.ts';
 
@@ -291,6 +293,64 @@ export async function clearPendingComments(rec: LocalRecord): Promise<void> {
     if (!all.some((r) => r.comments === key)) files.delete(key);
   });
   delete rec.comments;
+}
+
+/**
+ * Puts an added drawing on another floor (it was given the wrong one when it was added). Its alignment stays,
+ * and its markups and the comments pinned on it go with it. A name that is not a floor yet adds that floor; a
+ * floor only this drawing was on goes. Returns the floor's name as it now is, or null when nothing changed.
+ */
+export async function moveLocalSheet(id: string, wanted: string): Promise<string | null> {
+  const project = S.project;
+  const rec = records.get(id);
+  if (!rec || !wanted.trim()) return null;
+  if (rec.replaces) throw new Error('This file stands in for a sheet of the project and stays on that sheet’s floor.');
+  const level = matchKnown(wanted, S.levels);
+  const old = rec.sheet.level;
+  if (level === old) return null;
+  await drawingTransaction((all, sheets) => {
+    const cur = all.find((r) => r.project === project.name && r.sheet.id === id);
+    if (!cur || cur.fileKey !== rec.fileKey) throw new Error('This drawing changed in another tab. Reload before changing its floor.');
+    sheets.put({ ...cur, sheet: { ...cur.sheet, level } }, keyOf(project.name, id));
+  });
+  const here = S.levels[S.focus] === old;
+  withLevelNames(() => {
+    rec.sheet = { ...rec.sheet, level };
+    const sheet = project.sheets.find((s) => s.id === id);
+    if (sheet) sheet.level = level;
+    if (!project.levels.includes(level)) {
+      project.levels.splice(insertAt(project.levels, level), 0, level);
+      ownLevels.add(level);
+    }
+    if (ownLevels.has(old) && !project.sheets.some((s) => s.level === old) && project.levels.length > 1) {
+      project.levels.splice(project.levels.indexOf(old), 1);
+      ownLevels.delete(old);
+    }
+  });
+  // the view follows the drawing when it was being looked at
+  if (here && S.levels.includes(level)) S.focus = S.focusPos = S.levels.indexOf(level);
+  const mine = MK.list.filter((m) => m.sheet === id && m.level !== level);
+  for (const m of mine) m.level = level;
+  if (mine.length) markupsMoved(mine.map((m) => m.id));
+  let pins = 0;
+  for (const c of N.comments) if (c.sheet === id && c.level !== level) {
+    c.level = level;
+    pins++;
+  }
+  if (pins) {
+    N.dirty = true;
+    saveNotesLocal();
+    notesChanged();
+  }
+  forgetMinimapPreview(id);
+  forgetView3dPreview(id);
+  resetSearchIndex();
+  saveSettings();
+  emit('panels', 'rail', 'render', 'status', 'align');
+  const twin = project.sheets.filter((s) => s.level === level && s.set === rec.sheet.set).length > 1;
+  toast(`${id} is now on ${level}` + (mine.length + pins ? ` with its ${mine.length + pins} comment${mine.length + pins > 1 ? 's' : ''}` : '')
+    + (twin ? `. ${level} now has two drawings of this stack: move the other one if they were swapped.` : ''));
+  return level;
 }
 
 /** Removes an uploaded drawing; the project's own sheet it stood in for comes back. */

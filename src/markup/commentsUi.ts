@@ -1,7 +1,7 @@
 // Comment list panel: every markup grouped by level and sheet, filters by type,
 // author and status, per-author show/hide, and the detail of the selected markup
 // (text, review status, reply thread, issue). The issue register reuses the detail.
-import { S } from '../state.ts';
+import { S, sheetShown } from '../state.ts';
 import { ICONS } from './icons.ts';
 import {
   MARKUP_TYPES,
@@ -194,7 +194,8 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 function rowEl(m: Markup): HTMLElement {
   const sel = MK.selected.includes(m.id);
-  return el('div', { class: 'cm-row' + (sel ? ' sel' : '') + (m.hidden ? ' hid' : ''), 'data-id': m.id,
+  return el('div', { class: 'cm-row' + (sel ? ' sel' : '') + (m.hidden || !sheetShown(m.sheet) ? ' hid' : ''), 'data-id': m.id,
+    ...(sheetShown(m.sheet) ? {} : { title: `On ${m.sheet}, whose stack is not shown: click to go to it` }),
     onclick: () => gotoMarkup(m),
     ondblclick: () => { if (['textbox', 'callout', 'typewriter', 'note'].includes(m.type)) editText(m); } },
     el('span', { class: 'ti', html: ICONS[m.type] ?? '', title: TOOL_NAMES[m.type] }),

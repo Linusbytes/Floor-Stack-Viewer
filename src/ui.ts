@@ -14,7 +14,7 @@ import { bbox } from './markup/model.ts';
 import { selectedMarkups } from './markup/store.ts';
 import { autoAlign, snapAlign } from './align/auto.ts';
 import { discardDrawings } from './local/discard.ts';
-import { localRecords, removeLocalSheet } from './local/project.ts';
+import { localRecords, moveLocalSheet, removeLocalSheet, type LocalRecord } from './local/project.ts';
 import { addDrawings } from './local/upload.ts';
 import { pathButton, showFileLocations } from './local/paths.ts';
 import { importMarkups } from './markup/io.ts';
@@ -669,7 +669,7 @@ function renderDrawings(): HTMLElement {
     boxes.push(box);
     return h('tr', { onclick: () => { A.setFocus(S.levels.indexOf(r.sheet.level)); } },
       h('td', null, box),
-      h('td', null, r.sheet.level), h('td', { title: r.sheet.source + (r.replaces ? ' – stands in for the project’s own sheet' : '') }, r.sheet.id, r.replaces ? h('span', { class: 'dim' }, ' ⟳') : null),
+      h('td', null, floorPicker(r)), h('td', { title: r.sheet.source + (r.replaces ? ' – stands in for the project’s own sheet' : '') }, r.sheet.id, r.replaces ? h('span', { class: 'dim' }, ' ⟳') : null),
       h('td', { class: 'dim' }, S.project.sets.find((s) => s.id === r.sheet.set)?.name ?? r.sheet.set),
       h('td', null, pathButton(r)),
       h('td', null, h('button', { class: 'btn mini', title: r.replaces ? 'Remove this file: the project’s own sheet comes back' : 'Remove this drawing from the stack', onclick: (e: Event) => { e.stopPropagation(); if (confirm(`Remove ${r.sheet.id} (${r.sheet.source})?`)) removeLocalSheet(r.sheet.id); } }, '✕')));
@@ -691,6 +691,29 @@ function renderDrawings(): HTMLElement {
       recs.length ? btn(`Discard all (${recs.length})`, () => void discardDrawings(recs.map((r) => r.sheet.id), 'every drawing added in this browser'), { title: 'Removes every drawing added in this browser, at once' }) : null),
   );
 }
+/** The floor of an added drawing, as a list to pick another one from (a floor given by mistake when it was added). */
+function floorPicker(r: LocalRecord): HTMLElement | string {
+  if (r.replaces) return r.sheet.level; // it stands in for the project's own sheet of that floor
+  const NEW = '\u0000new';
+  const sel: HTMLSelectElement = h('select', {
+    class: 'dwg-lv', title: `Floor of ${r.sheet.id}. Pick another one if it was put on the wrong floor: its alignment and comments go with it.`, 'aria-label': `Floor of ${r.sheet.id}`,
+    onclick: (e: Event) => e.stopPropagation(),
+    onchange: () => {
+      let want = sel.value;
+      if (want === NEW) want = prompt(`Floor for ${r.sheet.id} (for example L3, B1, RF)`, '')?.trim() ?? '';
+      sel.value = r.sheet.level;
+      if (!want || want === r.sheet.level) return;
+      sel.disabled = true;
+      void moveLocalSheet(r.sheet.id, want)
+        .catch((err: unknown) => alert(err instanceof Error ? err.message : 'Could not change the floor. Please retry.'))
+        .finally(() => { sel.disabled = false; });
+    },
+  },
+    ...[...S.levels].reverse().map((l) => h('option', { value: l, selected: l === r.sheet.level }, l)),
+    h('option', { value: NEW }, 'New floor…'));
+  return sel;
+}
+
 // ---------------------------------------------------------------- status
 // The bar shows only what is not already on a control: the level and the zoom have their own boxes at the
 // right, so they are not repeated as text. Sheet size and cursor position are in millimetres on the sheet,
